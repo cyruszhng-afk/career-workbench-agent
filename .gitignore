@@ -1,0 +1,54 @@
+# Python 虚拟环境与解释器缓存
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+
+# 本地配置和密钥；示例配置可以提交
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# 本地运行数据、真实个人资料及导出结果
+# 公开的虚构示例单独放在 examples/，不要放进这些目录
+/data/
+/uploads/
+/exports/
+/output/
+/tmp/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+
+# 构建产物
+/build/
+/dist/
+*.egg-info/
+.eggs/
+
+# 测试、检查工具和日志
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+*.log
+
+# 操作系统和编辑器本地文件
+.DS_Store
+._*
+Thumbs.db
+.idea/
+*.swp
+*.swo
+
+# 不忽略依赖锁文件、源文档及公开的演示素材

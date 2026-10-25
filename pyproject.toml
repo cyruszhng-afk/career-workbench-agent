@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "career-workbench-agent"
+version = "0.1.0.dev0"
+description = "基于 Python 的求职工作台：经历管理、岗位简历定制与面试准备。"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115,<1.0",
+    "uvicorn>=0.30,<1.0",
+    "jinja2>=3.1.6,<4.0",
+    "python-multipart>=0.0.20,<1.0",
+    "markdown-it-py>=3.0,<5.0",
+    "reportlab>=4.4,<5.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0,<10.0",
+    "httpx>=0.27,<1.0",
+    "ruff>=0.9,<1.0",
+]
+
+[project.urls]
+Repository = "https://github.com/cyruszhng-afk/career-workbench-agent"
+
+# 业务代码将在 app/ 中实现；初始化阶段允许尚未存在应用包。
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["app", "app.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+app = ["templates/*.html", "templates/**/*.html", "static/*", "static/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B"]
