@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>{{ page_title }} · Career Workbench</title>
+  <link rel="icon" href="{{ url_for('static', path='favicon.svg') }}" type="image/svg+xml">
+  <link rel="stylesheet" href="{{ url_for('static', path='app.css') }}">
+  <script src="{{ url_for('static', path='app.js') }}" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到主要内容</a>
+  <aside class="sidebar">
+    <a class="brand" href="/workspaces"><span class="brand-mark">W.</span><span>Career<br><strong>Workbench</strong></span></a>
+    <div class="nav-caption">我的工作台</div>
+    <nav aria-label="主导航">
+      <a href="/workspaces" class="nav-item {{ 'active' if active == 'workspaces' else '' }}" {{ 'aria-current=page' if active == 'workspaces' else '' }}><span class="nav-index">01</span> 岗位申请</a>
+      <a href="/experiences" class="nav-item {{ 'active' if active == 'experiences' else '' }}" {{ 'aria-current=page' if active == 'experiences' else '' }}><span class="nav-index">02</span> 公共经历库</a>
+    </nav>
+    <div class="sidebar-note"><span class="small-rule"></span><p>整理每一段经历，<br>认真准备下一次机会。</p></div>
+    <div class="sidebar-bottom"><span class="dot"></span> 本地个人工作台 <span class="version-label">v0.1</span></div>
+  </aside>
+  <div class="main-shell">
+    <header class="topbar"><span>求职工作台 <span class="slash">/</span> {{ page_title }}</span><span class="topbar-right">CAREER WORKBENCH</span></header>
+    <main id="main">{% block content %}{% endblock %}</main>
+    <footer class="footer">让经历持续积累，让每次申请清晰可循。<span>个人工作台 · 数据保存在本机</span></footer>
+  </div>
+  <div id="notice" class="notice" role="status" aria-live="polite" hidden><span id="notice-text"></span><button type="button" id="dismiss-notice" aria-label="关闭提示">×</button></div>
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title"><h2 id="confirm-title">确认操作</h2><p id="confirm-message"></p><div class="dialog-actions"><button type="button" class="button" id="confirm-cancel">取消</button><button type="button" class="button primary" id="confirm-accept">确认</button></div></dialog>
+  {% block dialogs %}{% endblock %}
+</body>
+</html>
