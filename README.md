@@ -1,5 +1,7 @@
 # Career Workbench Agent
 
+[![Checks](https://github.com/cyruszhng-afk/career-workbench-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/cyruszhng-afk/career-workbench-agent/actions/workflows/ci.yml)
+
 基于 Python 的 AI 求职工作台，以个人经历管理为基础，围绕不同岗位制作简历和准备面试。
 
 这个项目首先解决个人求职中的实际问题：持续整理项目、科研、比赛和实习经历，为不同岗位分别维护申请资料，并保留实际投递的版本。同时积累可展示的产品设计、Python 开发和 Agent 工程实践。
@@ -100,12 +102,12 @@ app/
   static/           # CSS 和 JavaScript
   fonts/            # PDF 字体及许可证
 examples/seed.py    # 独立的虚构演示数据
-tests/            # 核心规则、接口、PDF 与重启验证
-docs/             # MVP 约定、验收说明和截图
-uv.lock           # 跨平台依赖锁文件
+tests/             # 核心规则、接口、PDF 与重启验证
+docs/              # MVP 约定、验收说明和截图
+uv.lock            # 跨平台依赖锁文件
 ```
 
-数据规则及第一阶段范围见 [MVP 开发约定](docs/mvp.md)，验证记录见 [验收说明](docs/verification.md)。
+数据规则及第一阶段范围见 [MVP 开发约定](docs/mvp.md)，验证记录见 [验收说明](docs/verification.md)，阶段变更见 [更新记录](CHANGELOG.md)。
 
 ## 开发验证
 
