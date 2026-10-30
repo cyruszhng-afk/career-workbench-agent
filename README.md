@@ -117,7 +117,7 @@ uv run --locked --extra dev ruff format --check .
 uv run --locked --extra dev pytest -q
 ```
 
-使用已激活的 pip 虚拟环境时，可直接运行 `ruff check .`、`ruff format --check .` 和 `pytest -q`。测试使用临时数据库，不修改个人或演示数据。GitHub Actions 已配置 Python 3.11 / 3.12 的检查，远程运行结果以仓库 Actions 页面为准。
+使用已激活的 pip 虚拟环境时，可直接运行 `ruff check .`、`ruff format --check .` 和 `pytest -q`。测试使用临时数据库，不修改个人或演示数据。第一阶段已通过 GitHub Actions 在 Ubuntu / Python 3.11、3.12 上的依赖安装、代码检查和测试，具体记录见 [验收说明](docs/verification.md#github-远程验证)。后续提交的状态以本页检查入口和仓库 Actions 页面为准。
 
 ## 后续路线
 
