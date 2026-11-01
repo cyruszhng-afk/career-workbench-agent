@@ -3,27 +3,78 @@
 {% set drafts = workspaces | selectattr('status', 'equalto', 'draft') | list %}
 {% set submitted = workspaces | selectattr('status', 'equalto', 'submitted') | list %}
 {% set stale = workspaces | selectattr('stale_count', 'gt', 0) | list %}
-<section class="page-heading"><div><p class="eyebrow">APPLICATIONS</p><h1>每一次申请，都有准备。</h1><p class="subtitle">按岗位整理简历，留下每一次投递的准确版本。</p></div><button class="button primary" data-open="workspace-dialog"><span aria-hidden="true">＋</span> 新建岗位</button></section>
+<section class="page-heading">
+  <h1>岗位申请</h1>
+  <button class="button primary" data-open="workspace-dialog"><span aria-hidden="true">＋</span> 新建岗位</button>
+</section>
 <section class="stats" aria-label="申请概览">
-  <div><span class="stat-label">全部申请</span><strong>{{ workspaces | length }}<small>个岗位</small></strong></div>
-  <div><span class="stat-label">草稿准备中</span><strong>{{ drafts | length }}<small>继续打磨</small></strong></div>
-  <div><span class="stat-label">已投递</span><strong>{{ submitted | length }}<small>版本已留档</small></strong></div>
-  <div><span class="stat-label">经历有更新</span><strong class="{{ 'amber-text' if stale else '' }}">{{ stale | length }}<small>个岗位待查看</small></strong></div>
+  <div><span class="stat-label">全部岗位</span><strong>{{ workspaces | length }}</strong></div>
+  <div><span class="stat-label">草稿中</span><strong>{{ drafts | length }}</strong></div>
+  <div><span class="stat-label">已投递</span><strong>{{ submitted | length }}</strong></div>
+  <div><span class="stat-label">待同步更新</span><strong class="{{ 'amber-text' if stale else '' }}">{{ stale | length }}</strong></div>
 </section>
 <section class="list-section">
-  <div class="list-toolbar"><div class="tabs" role="group" aria-label="按状态筛选"><button class="tab selected" data-filter="all" aria-pressed="true">全部 <span>{{ workspaces | length }}</span></button><button class="tab" data-filter="draft" aria-pressed="false">草稿中</button><button class="tab" data-filter="submitted" aria-pressed="false">已投递</button></div><label class="search"><span class="sr-only">搜索公司或岗位</span><input id="list-search" type="search" placeholder="搜索公司或岗位…"></label></div>
+  <div class="list-toolbar">
+    <div class="tabs" role="group" aria-label="按状态筛选">
+      <button class="tab selected" data-filter="all" aria-pressed="true">全部 <span>{{ workspaces | length }}</span></button>
+      <button class="tab" data-filter="draft" aria-pressed="false">草稿中</button>
+      <button class="tab" data-filter="submitted" aria-pressed="false">已投递</button>
+    </div>
+    <label class="search"><span class="sr-only">搜索公司或岗位</span><input id="list-search" type="search" placeholder="搜索公司或岗位…"></label>
+  </div>
   {% if workspaces %}
-  <div class="table-wrap"><table class="workspace-table"><thead><tr><th>公司 / 岗位</th><th>申请状态</th><th>经历引用</th><th>最近更新</th><th><span class="sr-only">打开</span></th></tr></thead><tbody>
-  {% for w in workspaces %}
-  <tr data-list-item data-state="{{ w.status }}" data-search="{{ w.company }} {{ w.position }}"><td><a class="job-link" href="/workspaces/{{ w.id }}"><span class="company-avatar">{{ w.company[0] }}</span><span><strong>{{ w.position }}</strong><small>{{ w.company }}</small></span></a></td><td><span class="badge {{ 'green' if w.status == 'submitted' else '' }}">{{ '已投递 · 已冻结' if w.status == 'submitted' else '草稿中' }}</span>{% if w.stale_count %}<span class="update-note">{{ w.stale_count }} 段经历有更新</span>{% endif %}</td><td class="muted">{{ w.reference_count }} 段经历</td><td><time class="muted" datetime="{{ w.updated_at }}">{{ w.updated_at[:10] }}</time></td><td><a class="row-arrow" href="/workspaces/{{ w.id }}" aria-label="打开 {{ w.company }} {{ w.position }}">↗</a></td></tr>
-  {% endfor %}
-  </tbody></table></div><div id="no-results" class="empty compact" hidden>没有符合条件的岗位，试试其他关键词。</div>
+  <div class="table-wrap">
+    <table class="workspace-table">
+      <thead>
+        <tr><th>公司 / 岗位</th><th>申请状态</th><th>经历引用</th><th>最近更新</th><th><span class="sr-only">打开</span></th></tr>
+      </thead>
+      <tbody>
+        {% for w in workspaces %}
+        <tr data-list-item data-state="{{ w.status }}" data-search="{{ w.company }} {{ w.position }}">
+          <td>
+            <a class="job-link" href="/workspaces/{{ w.id }}">
+              <span class="company-avatar">{{ w.company[0] }}</span>
+              <span><strong>{{ w.position }}</strong><small>{{ w.company }}</small></span>
+            </a>
+          </td>
+          <td>
+            <span class="badge {{ 'green' if w.status == 'submitted' else 'amber' }}">{{ '已投递 · 已冻结' if w.status == 'submitted' else '草稿中' }}</span>
+            {% if w.stale_count %}<span class="update-note">{{ w.stale_count }} 段经历有更新</span>{% endif %}
+          </td>
+          <td class="muted">{{ w.reference_count }} 段经历</td>
+          <td><time class="muted" datetime="{{ w.updated_at }}">{{ w.updated_at[:10] }}</time></td>
+          <td><a class="row-arrow" href="/workspaces/{{ w.id }}" aria-label="打开 {{ w.company }} {{ w.position }}">↗</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div id="no-results" class="empty compact" hidden>没有符合条件的岗位，试试其他关键词。</div>
   {% else %}
-  <div class="empty"><div class="empty-symbol">01</div><h2>从一个心仪的岗位开始</h2><p>填入公司、岗位和 JD，再为它整理一份专属简历。</p><button class="button primary" data-open="workspace-dialog">新建第一个岗位</button><a class="text-link" href="/experiences">也可以先整理公共经历 →</a></div>
+  <div class="empty">
+    <h2>暂无岗位申请</h2>
+    <p>新建岗位空间并粘贴 JD，即可针对该岗位独立编写和留档简历。</p>
+    <button class="button primary" data-open="workspace-dialog">新建岗位</button>
+    <a class="text-link" href="/experiences">整理公共经历 →</a>
+  </div>
   {% endif %}
 </section>
-<div class="quiet-note"><span>关于版本</span><p>草稿独立编辑；投递时会保存简历、JD 和引用经历的快照。</p></div>
 {% endblock %}
 {% block dialogs %}
-<dialog id="workspace-dialog"><form id="workspace-create"><div class="dialog-heading"><div><p class="eyebrow">NEW APPLICATION</p><h2>新建岗位申请</h2></div><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div><p class="muted">为这个机会准备一个独立的空间。</p><label>公司名称<input name="company" required maxlength="200" placeholder="例如：示例科技"></label><label>岗位名称<input name="position" required maxlength="200" placeholder="例如：Python 开发实习生"></label><label>岗位描述 <span class="optional">可稍后补充</span><textarea name="jd_text" rows="7" maxlength="50000" placeholder="粘贴岗位要求、工作内容和加分项…"></textarea></label><p class="form-error" role="alert" hidden></p><div class="dialog-actions"><button type="button" class="button" data-close>取消</button><button type="submit" class="button primary">创建并进入工作台</button></div></form></dialog>
+<dialog id="workspace-dialog">
+  <form id="workspace-create">
+    <div class="dialog-heading">
+      <h2>新建岗位申请</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭">×</button>
+    </div>
+    <label>公司名称<input name="company" required maxlength="200" placeholder="例如：示例科技"></label>
+    <label>岗位名称<input name="position" required maxlength="200" placeholder="例如：Python 开发实习生"></label>
+    <label>岗位描述 <span class="optional">可稍后补充</span><textarea name="jd_text" rows="7" maxlength="50000" placeholder="粘贴岗位要求、工作内容和加分项…"></textarea></label>
+    <p class="form-error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" class="button" data-close>取消</button>
+      <button type="submit" class="button primary">创建岗位</button>
+    </div>
+  </form>
+</dialog>
 {% endblock %}

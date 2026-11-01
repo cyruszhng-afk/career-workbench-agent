@@ -195,7 +195,7 @@ if ($("#workspace-data")) {
           await save();
           workspace = await api(`/api/workspaces/${id}/refs/${ref.experience_id}/sync`, {expected_updated_at: workspace.updated_at});
           showReferences();
-          notice("引用材料已同步。简历正文保留原样，请按需调整。");
+          notice("材料已同步，简历正文未改动。");
         }));
         meta.append(sync);
       }
@@ -212,7 +212,7 @@ if ($("#workspace-data")) {
 
   function setDirty(value) {
     dirty = value;
-    $("#save-state").textContent = value ? "有未保存的修改" : "已保存";
+    $("#save-state").textContent = value ? "未保存" : "已保存";
     $("#save-state").classList.toggle("dirty", value);
   }
   let previewTimer;
@@ -223,7 +223,7 @@ if ($("#workspace-data")) {
       const html = await api("/api/preview", {text: editor.value});
       if (sequence !== previewSequence) return;
       $("#resume-preview").innerHTML = html;
-      if (!editor.value) $("#resume-preview").append(node("p", "在左侧写下简历，预览会显示在这里。", "preview-placeholder"));
+      if (!editor.value) $("#resume-preview").append(node("p", "输入简历正文后将在此预览。", "preview-placeholder"));
     } catch (err) { notice(err.message, true); }
   }
   async function save() {
@@ -280,6 +280,6 @@ if ($("#workspace-data")) {
     link.download = `resume-${id}.pdf`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
-    notice("PDF 已生成，请查看浏览器下载。");
+    notice("PDF 已生成。");
   }));
 }
