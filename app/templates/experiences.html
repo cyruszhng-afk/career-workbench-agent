@@ -22,6 +22,8 @@
           <h2>{{ e.title }}</h2>
           <span class="category">{{ e.category }}</span>
           <span class="mono muted">v{{ e.version }}</span>
+          {% if e.facts is defined %}<span class="muted small">{{ e.facts | length }} 条事实</span>{% endif %}
+          {% if e.materials is defined and e.materials %}<span class="muted small">· {{ e.materials | length }} 份原始材料</span>{% endif %}
           {% if e.archived_at %}<span class="badge">已归档</span>{% endif %}
         </div>
         <button class="button small" data-edit-experience="{{ e.id }}">编辑经历</button>
@@ -29,6 +31,17 @@
       <details>
         <summary>查看经历正文</summary>
         <div class="prose experience-content">{{ e.content_markdown | markdown | safe }}</div>
+        {% if e.facts %}
+        <ul class="fact-list" aria-label="经历原子事实">
+          {% for f in e.facts %}
+          <li class="fact-item">
+            <span class="fact-id">{{ f.fact_id }}</span>
+            <span class="fact-section">{{ f.section }}</span>
+            <span class="fact-text">{{ f.text }}</span>
+          </li>
+          {% endfor %}
+        </ul>
+        {% endif %}
       </details>
       <div class="experience-bottom">
         <span class="muted">被 {{ e.reference_count }} 个岗位引用 <span class="separator">·</span> 更新于 <time datetime="{{ e.updated_at }}">{{ e.updated_at[:10] }}</time></span>
@@ -38,7 +51,7 @@
           {% else %}
           <button class="text-button" data-archive="{{ e.id }}" data-value="true">归档</button>
           {% endif %}
-          {% if not e.reference_count %}<button class="text-button danger" data-delete-experience="{{ e.id }}">删除</button>{% endif %}
+          {% if e.archived_at %}<button class="text-button danger" data-delete-experience="{{ e.id }}" data-title="{{ e.title }}">永久删除</button>{% endif %}
         </div>
       </div>
     </article>
@@ -56,7 +69,7 @@
 <div id="experience-data" hidden>{{ experiences | tojson }}</div>
 {% endblock %}
 {% block dialogs %}
-<dialog id="experience-dialog" class="wide-dialog">
+<dialog id="experience-dialog" class="wide-dialog" aria-labelledby="experience-dialog-title">
   <form id="experience-form">
     <div class="dialog-heading">
       <h2 id="experience-dialog-title">新增经历</h2>
@@ -66,12 +79,36 @@
       <label>经历名称<input name="title" required maxlength="200" placeholder="例如：校园数据分析项目"></label>
       <label>经历分类<select name="category">{% for c in categories %}<option>{{ c }}</option>{% endfor %}</select></label>
     </div>
-    <label>经历正文 <span class="optional">Markdown · STAR</span><textarea name="content_markdown" class="markdown-input" rows="16" required maxlength="50000"></textarea></label>
+    <section class="materials-box" aria-labelledby="materials-title">
+      <div class="section-tools"><h3 id="materials-title">原始材料</h3><div class="compact-actions">
+        <button type="button" class="button small" id="upload-material-btn">+ 上传代码 / 论文 / 文档</button>
+        <button type="button" class="button small" id="paste-material-btn" aria-expanded="false" aria-controls="paste-material-panel">+ 粘贴材料片段</button>
+      </div></div>
+      <input type="file" id="material-file-input" accept=".md,.txt,.py,.js,.ts,.sql,.json,.csv,.tex,.yaml,.yml,.html,.docx,.pdf" multiple hidden>
+      <ul id="attached-materials-list" class="material-list" aria-label="已挂载材料"></ul>
+      <div id="paste-material-panel" hidden>
+        <label>材料名称<input id="pasted-material-name" maxlength="255" placeholder="例如：实验手记"></label>
+        <label>材料内容<textarea id="pasted-material-text" rows="4" maxlength="200000" placeholder="粘贴代码、笔记或论文中的相关文字"></textarea></label>
+        <div class="compact-actions"><button type="button" class="button small" id="save-pasted-material-btn">添加片段</button></div>
+      </div>
+      <p class="form-hint">单文件最多 50 MB、提取文本最多 20 万字符。采编每份取前 15,000 字符，总计最多 60,000 字符；扫描 PDF 需先转文字。材料关联随经历一起保存。</p>
+    </section>
+    <div class="section-tools editor-tools">
+      <label for="experience-markdown">经历正文 <span class="optional">Markdown · STAR</span></label>
+      <div class="compact-actions"><input type="text" id="intake-instruction" class="inline-command-input" aria-label="经历整理指令" maxlength="500" placeholder="整理指令（可选，如：突出模型改进与实验指标，压缩背景）"><button type="button" class="button small" id="run-intake-btn">AI 从材料/草稿梳理 STAR</button><button type="button" class="button small" id="undo-intake-btn" hidden>撤回 AI 改写</button></div>
+    </div>
+    <textarea id="experience-markdown" name="content_markdown" class="markdown-input" rows="16" required maxlength="50000"></textarea>
+    <section id="intake-followup-panel" class="followup-panel" aria-labelledby="followup-title" hidden>
+      <h3 id="followup-title">待补充的事实</h3>
+      <p id="intake-completeness-note" class="small"></p>
+      <div id="intake-questions"></div>
+      <div class="compact-actions followup-actions"><button type="button" class="button small" id="apply-followup-btn">将补充细节融入正文</button></div>
+    </section>
     <details id="experience-preview-details">
       <summary>预览正文</summary>
       <div id="experience-preview" class="prose"></div>
     </details>
-    <p class="form-hint">修改内容后版本号 +1；岗位会收到更新提醒，已有简历不会自动改写。</p>
+    <p class="form-hint">修改正文或材料关联后版本号 +1；岗位会收到更新提醒，已有简历不会自动改写。</p>
     <p class="form-error" role="alert" hidden></p>
     <div class="dialog-actions">
       <button type="button" class="button" data-close>取消</button>

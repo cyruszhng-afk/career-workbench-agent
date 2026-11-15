@@ -36,7 +36,17 @@ def test_two_workspaces_stale_sync_isolated_and_frozen(store):
     )
     assert [w["stale_count"] for w in store.workspaces()] == [1, 1]
     assert store.workspace(a["id"])["refs"][0]["experience"] == {
-        k: exp[k] for k in ("id", "title", "category", "content_markdown", "version", "updated_at")
+        k: exp[k]
+        for k in (
+            "id",
+            "title",
+            "category",
+            "content_markdown",
+            "version",
+            "updated_at",
+            "facts",
+            "materials",
+        )
     }
     a = store.sync_reference(a["id"], exp["id"], a["updated_at"])
     assert a["resume_markdown"] == "# A 的专属简历"
@@ -96,9 +106,10 @@ def test_archive_restore_and_delete_rules(store):
         save_draft(store, w, [exp["id"]])
     store.archive_experience(exp["id"], False)
     w = save_draft(store, w, [exp["id"]])
-    with pytest.raises(UserError, match="已被岗位引用"):
+    with pytest.raises(UserError, match="先归档"):
         store.delete_experience(exp["id"])
     save_draft(store, w, [])
+    store.archive_experience(exp["id"], True)
     store.delete_experience(exp["id"])
     assert store.experiences() == []
 
