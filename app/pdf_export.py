@@ -4,13 +4,15 @@ from io import BytesIO
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+from PIL import Image, ImageOps
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_LEFT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+from reportlab.platypus import Image as PdfImage
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from reportlab.platypus.doctemplate import LayoutError
 
 from app.rendering import markdown
@@ -46,7 +48,7 @@ def inline_text(token):
     return "".join(parts)
 
 
-def resume_pdf(text: str) -> bytes:
+def resume_pdf(text: str, photo_bytes: bytes | None = None) -> bytes:
     required(text, "简历正文")
     supported = pdfmetrics.getFont(FONT).face.charToGlyph
     missing = sorted({c for c in text if ord(c) not in supported and c not in "\r\n\t"})
@@ -139,6 +141,50 @@ def resume_pdf(text: str) -> bytes:
         author="",
         allowSplitting=1,
     )
+    if photo_bytes:
+        with Image.open(BytesIO(photo_bytes)) as opened:
+            cropped = ImageOps.fit(
+                opened.convert("RGB"), (300, 400), method=Image.Resampling.LANCZOS
+            )
+            cropped_bytes = BytesIO()
+            cropped.save(cropped_bytes, format="JPEG", quality=90)
+        photo = PdfImage(BytesIO(cropped_bytes.getvalue()), width=68, height=91)
+        header_flowables = []
+        if story and isinstance(story[0], Paragraph) and story[0].style.name == "Name":
+            header_flowables.append(story.pop(0))
+            while story and isinstance(story[0], Paragraph) and story[0].style.name != "Section":
+                header_flowables.append(story.pop(0))
+        left_width = doc.width - 82
+        left_header = Table(
+            [[flowable] for flowable in header_flowables or [Spacer(1, 1)]],
+            colWidths=[left_width],
+        )
+        left_header.setStyle(
+            TableStyle(
+                [
+                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+                    ("TOPPADDING", (0, 0), (-1, -1), 0),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                ]
+            )
+        )
+        header = Table([[left_header, photo]], colWidths=[left_width, 82])
+        header.setStyle(
+            TableStyle(
+                [
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                    ("TOPPADDING", (0, 0), (-1, -1), 0),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+                    ("LINEBELOW", (0, 0), (-1, -1), 0.6, colors.HexColor("#6E6D68")),
+                    ("BOX", (1, 0), (1, 0), 0.45, colors.HexColor("#E4E3DD")),
+                ]
+            )
+        )
+        header.spaceAfter = 10
+        story.insert(0, header)
 
     def guard_page(canvas, _doc):
         if canvas.getPageNumber() > 1:

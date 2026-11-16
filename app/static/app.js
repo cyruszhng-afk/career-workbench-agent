@@ -3,6 +3,17 @@
 const $ = (selector, parent = document) => parent.querySelector(selector);
 const $$ = (selector, parent = document) => [...parent.querySelectorAll(selector)];
 let dirty = false;
+let pageDirty = false;
+const dirtyDialogs = new Set();
+function refreshDirty() { dirty = pageDirty || dirtyDialogs.size > 0; }
+function markDialogDirty(dialog) { dirtyDialogs.add(dialog); refreshDirty(); }
+function cleanDialog(dialog) { dirtyDialogs.delete(dialog); refreshDirty(); }
+function node(tag, text, className = "") {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  if (className) el.className = className;
+  return el;
+}
 let busy = false;
 let noticeTimer;
 
@@ -31,12 +42,12 @@ async function api(url, data, method = "POST") {
   return response.json();
 }
 
-async function action(callback, form = null) {
+async function action(callback, form = null, errorTarget = null) {
   if (busy) return;
   busy = true;
   const controls = $$("button, input, textarea, select").filter(el => !el.disabled);
   controls.forEach(el => { el.disabled = true; });
-  const error = form && $(".form-error", form);
+  const error = errorTarget || (form && $(".form-error", form));
   if (error) error.hidden = true;
   try { await callback(); }
   catch (err) {
@@ -49,6 +60,7 @@ async function action(callback, form = null) {
 }
 
 function ask(message) {
+  if (busy || $("#confirm-dialog").open) return Promise.resolve(false);
   return new Promise(resolve => {
     const dialog = $("#confirm-dialog");
     $("#confirm-message").textContent = message;
@@ -57,13 +69,14 @@ function ask(message) {
     $("#confirm-cancel").onclick = () => finish(false);
     dialog.oncancel = event => { event.preventDefault(); finish(false); };
     dialog.showModal();
+    $("#confirm-cancel").focus();
   });
 }
 
 async function closeDialog(dialog) {
   if (busy) return;
-  if (dirty && !await ask("有未保存的内容，确定放弃并关闭吗？")) return;
-  dirty = false;
+  if (dirtyDialogs.has(dialog) && !await ask("有未保存的内容，确定放弃并关闭吗？")) return;
+  cleanDialog(dialog);
   dialog.close();
 }
 $$('[data-open]').forEach(button => button.addEventListener("click", () => {
@@ -72,7 +85,7 @@ $$('[data-open]').forEach(button => button.addEventListener("click", () => {
 $$('[data-close]').forEach(button => button.addEventListener("click", () => closeDialog(button.closest("dialog"))));
 $$('dialog:not(#confirm-dialog)').forEach(dialog => {
   dialog.addEventListener("cancel", event => { event.preventDefault(); closeDialog(dialog); });
-  dialog.addEventListener("input", () => { dirty = true; });
+  dialog.addEventListener("input", () => markDialogDirty(dialog));
 });
 window.addEventListener("beforeunload", event => {
   if (dirty) { event.preventDefault(); event.returnValue = ""; }
@@ -83,7 +96,17 @@ $$('time[datetime]').forEach(el => {
   el.title = date.toLocaleString("zh-CN");
 });
 
-let filter = $("[data-filter].selected")?.dataset.filter || "all";
+const listUrl = new URL(location.href);
+const savedFilter = listUrl.searchParams.get("filter");
+let filter = $$('[data-filter]').some(button => button.dataset.filter === savedFilter)
+  ? savedFilter : $("[data-filter].selected")?.dataset.filter || "all";
+function showFilter() {
+  $$('[data-filter]').forEach(tab => {
+    tab.classList.toggle("selected", tab.dataset.filter === filter);
+    tab.setAttribute("aria-pressed", String(tab.dataset.filter === filter));
+  });
+}
+showFilter();
 function filterList() {
   const query = $("#list-search")?.value.trim().toLocaleLowerCase() || "";
   let count = 0;
@@ -95,10 +118,9 @@ function filterList() {
 }
 $$('[data-filter]').forEach(button => button.addEventListener("click", () => {
   filter = button.dataset.filter;
-  $$('[data-filter]').forEach(tab => {
-    tab.classList.toggle("selected", tab === button);
-    tab.setAttribute("aria-pressed", String(tab === button));
-  });
+  showFilter();
+  listUrl.searchParams.set("filter", filter);
+  history.replaceState(null, "", listUrl);
   filterList();
 }));
 $("#list-search")?.addEventListener("input", filterList);
@@ -116,11 +138,392 @@ $("#workspace-create")?.addEventListener("submit", event => {
   }, form);
 });
 
+$$('[data-archive-workspace]').forEach(button => button.addEventListener("click", () => action(async () => {
+  await api(`/api/workspaces/${button.dataset.archiveWorkspace}/archive`, {
+    archived: button.dataset.value === "true", expected_tracking_updated_at: button.dataset.revision,
+  });
+  location.reload();
+})));
+$$('[data-delete-workspace]').forEach(button => button.addEventListener("click", async () => {
+  if (!await ask(`永久删除「${button.dataset.title}」？该岗位的草稿、引用和投递快照将一并删除，无法恢复。公共经历库不受影响。`)) return;
+  action(async () => {
+    await api(`/api/workspaces/${button.dataset.deleteWorkspace}`, {confirmed: true}, "DELETE");
+    location.reload();
+  });
+}));
+if ($("#stage-form")) {
+  const form = $("#stage-form");
+  const dialog = $("#stage-dialog");
+  let editingStage = null;
+  function setStage(name, color) {
+    form.elements.stage_name.value = name;
+    form.elements.stage_color.value = color;
+  }
+  $$('[data-edit-stage]').forEach(button => button.addEventListener("click", () => {
+    if (busy) return;
+    editingStage = button;
+    form.reset();
+    setStage(button.dataset.stage, button.dataset.color);
+    $("#stage-workspace-title").textContent = button.dataset.title;
+    $(".form-error", form).hidden = true;
+    cleanDialog(dialog);
+    dialog.showModal();
+  }));
+  $$('[data-stage-preset]').forEach(button => button.addEventListener("click", () => {
+    setStage(button.dataset.stagePreset, button.dataset.color);
+    markDialogDirty(dialog);
+  }));
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(form));
+    const button = editingStage;
+    action(async () => {
+      await api(`/api/workspaces/${button.dataset.editStage}/stage`, {
+        ...values, expected_tracking_updated_at: button.dataset.revision,
+      }, "PUT");
+      cleanDialog(dialog);
+      location.reload();
+    }, form);
+  });
+}
+
+const providerPresets = {
+  deepseek: ["https://api.deepseek.com/v1", "deepseek-chat"],
+  qwen: ["https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"],
+  moonshot: ["https://api.moonshot.cn/v1", "moonshot-v1-8k"],
+  glm: ["https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"],
+  openai: ["https://api.openai.com/v1", "gpt-4.1-mini"],
+};
+const profileFields = ["full_name", "phone", "email", "location_or_target", "education_markdown", "skills_markdown", "honors_markdown"];
+const settingsDialog = $("#settings-dialog");
+const settingsForm = $("#settings-form");
+let settingsUsesSecureStorage = false;
+function renderSettingsPhoto(hasPhoto) {
+  const preview = $("#settings-photo-preview");
+  const empty = $("#settings-photo-empty");
+  const button = $("#remove-photo-btn");
+  preview.querySelector("img")?.remove();
+  empty.hidden = hasPhoto;
+  button.hidden = !hasPhoto;
+  if (hasPhoto) {
+    const image = document.createElement("img");
+    image.src = `/api/settings/photo?v=${encodeURIComponent(preview.dataset.version || "")}`;
+    image.alt = "当前个人证件照";
+    preview.append(image);
+  }
+}
+function refreshWorkspacePhoto() {
+  const workspace = $("#workspace-data");
+  if (!workspace) return;
+  const details = JSON.parse(workspace.textContent);
+  const toggle = $("#show-photo-toggle");
+  details.photo_available = true;
+  details.photo_version = Date.now().toString();
+  workspace.textContent = JSON.stringify(details);
+  updateResumePhoto(details, $("#resume-preview"));
+  document.dispatchEvent(new CustomEvent("photo-updated", {detail: details}));
+}
+function updateResumePhoto(workspace, preview) {
+  if (!preview) return;
+  const previousHeader = preview.querySelector(".resume-header-with-photo");
+  const previousCopy = previousHeader?.querySelector(".resume-header-copy");
+  if (previousHeader && previousCopy) {
+    while (previousCopy.firstChild) preview.insertBefore(previousCopy.firstChild, previousHeader);
+    previousHeader.remove();
+  }
+  const enabled = workspace.status === "submitted"
+    ? Boolean(workspace.snapshot?.context?.show_photo && workspace.snapshot?.context?.has_frozen_photo)
+    : Boolean(workspace.show_photo && workspace.photo_available && $("#show-photo-toggle")?.checked !== false);
+  if (!enabled) return;
+  const heading = preview.querySelector("h1");
+  const header = document.createElement("div");
+  header.className = "resume-header-with-photo";
+  const copy = node("div", "", "resume-header-copy");
+  const image = document.createElement("img");
+  image.className = "resume-photo";
+  image.alt = "证件照";
+  image.src = `/api/workspaces/${workspace.id}/photo?v=${encodeURIComponent(workspace.photo_version || "")}`;
+  image.addEventListener("error", () => { image.remove(); }, {once: true});
+  if (heading) {
+    const elements = [heading];
+    let next = heading.nextElementSibling;
+    while (next && !next.matches("h2")) {
+      elements.push(next);
+      next = next.nextElementSibling;
+    }
+    const whitespace = [];
+    for (let sibling = heading.nextSibling; sibling && sibling !== next;) {
+      const current = sibling;
+      sibling = sibling.nextSibling;
+      if (current.nodeType === Node.TEXT_NODE && !current.textContent.trim()) whitespace.push(current);
+      else if (current.nodeType === Node.ELEMENT_NODE) whitespace.push(current);
+    }
+    preview.insertBefore(header, heading);
+    elements.forEach(element => copy.append(element));
+    whitespace.filter(item => item.parentNode === preview).forEach(item => item.remove());
+  } else {
+    preview.prepend(header);
+  }
+  header.append(copy, image);
+}
+function connectionInput() {
+  return {llm_base_url: $("#llm-base-url").value.trim(), llm_api_key: $("#llm-api-key").value.trim(), llm_model: $("#llm-model").value.trim()};
+}
+function connectionStatus(message = "", error = false) {
+  const status = $("#llm-test-status");
+  status.classList.toggle("error", error);
+  status.setAttribute("role", error ? "alert" : "status");
+  status.setAttribute("aria-live", error ? "assertive" : "polite");
+  status.textContent = message;
+}
+$("#open-settings").addEventListener("click", () => action(async () => {
+  const settings = await api("/api/settings", undefined, "GET");
+  settingsForm.reset();
+  $("#settings-photo-preview").dataset.version = settings.photo_updated_at || "";
+  renderSettingsPhoto(settings.has_photo);
+  for (const name of ["llm_provider", "llm_base_url", "llm_model", "writing_rules"]) settingsForm.elements[name].value = settings[name];
+  for (const name of profileFields) settingsForm.elements[name].value = settings.profile[name] || "";
+  settingsUsesSecureStorage = settings.api_key_storage === "system_keyring";
+  const keyStatus = settings.has_api_key ? `已保存密钥 ${settings.api_key_masked}，留空保持不变。` : "尚未保存密钥。";
+  $("#api-key-status").textContent = settingsUsesSecureStorage ? keyStatus : `${keyStatus} 当前服务尚未升级安全存储，请重启项目后再保存设置。`;
+  $("#api-key-status").classList.toggle("amber-text", !settingsUsesSecureStorage);
+  $("#settings-storage-note").textContent = settingsUsesSecureStorage
+    ? "个人档案保存在本机数据库；API Key 单独保存在系统钥匙串或凭据管理器中，不写入数据库。测试连接会请求所填接口；采编会把档案、写作要求和所选材料发送给该服务商。"
+    : "当前服务仍使用旧版密钥存储，设置保存暂不可用。重新启动项目后会迁移到系统安全存储；个人档案仍保存在本机数据库。";
+  connectionStatus();
+  $(".form-error", settingsForm).hidden = true;
+  cleanDialog(settingsDialog);
+  settingsDialog.showModal();
+}));
+$("#upload-photo-btn").addEventListener("click", () => $("#photo-file-input").click());
+$("#photo-file-input").addEventListener("change", event => {
+  const file = event.currentTarget.files[0];
+  event.currentTarget.value = "";
+  if (!file) return;
+  action(async () => {
+    $("#photo-error").hidden = true;
+    if (file.size > 3 * 1024 * 1024) throw new Error("证件照大小不能超过 3MB，请压缩后上传。");
+    if (!new Set(["image/jpeg", "image/png", "image/webp"]).has(file.type)) throw new Error("仅支持 JPG、PNG、WebP 格式的证件照。");
+    const encoded = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("照片读取失败，请重新选择文件。"));
+      reader.onload = () => resolve(String(reader.result).split(",", 2)[1]);
+      reader.readAsDataURL(file);
+    });
+    const result = await api("/api/settings/photo", {
+      filename: file.name, mime_type: file.type, data_base64: encoded,
+    });
+    $("#settings-photo-preview").dataset.version = result.photo_updated_at;
+    renderSettingsPhoto(true);
+    refreshWorkspacePhoto();
+    notice("证件照已保存到本机数据库。");
+  }, null, $("#photo-error"));
+});
+$("#remove-photo-btn").addEventListener("click", async () => {
+  if (!await ask("移除本机保存的个人证件照？已经投递的岗位仍会保留当时冻结的照片。")) return;
+  action(async () => {
+    await api("/api/settings/photo", {}, "DELETE");
+    renderSettingsPhoto(false);
+    if ($("#workspace-data")) {
+      const details = JSON.parse($("#workspace-data").textContent);
+      details.photo_available = false;
+      $("#workspace-data").textContent = JSON.stringify(details);
+      updateResumePhoto(details, $("#resume-preview"));
+      document.dispatchEvent(new CustomEvent("photo-updated", {detail: details}));
+    }
+    notice("个人证件照已移除；已投递照片快照不受影响。");
+  });
+});
+$("#photo-file-input").addEventListener("click", () => { $("#photo-error").hidden = true; });
+$("#llm-provider").addEventListener("change", event => {
+  const preset = providerPresets[event.target.value];
+  if (preset) [$("#llm-base-url").value, $("#llm-model").value] = preset;
+  connectionStatus();
+  markDialogDirty(settingsDialog);
+});
+for (const field of ["#llm-base-url", "#llm-model", "#llm-api-key"]) {
+  $(field).addEventListener("input", () => connectionStatus());
+}
+$("#test-llm-btn").addEventListener("click", () => {
+  const data = connectionInput();
+  action(async () => {
+    const button = $("#test-llm-btn");
+    button.textContent = "正在连接…";
+    connectionStatus();
+    try {
+      const result = await api("/api/settings/test-llm", data);
+      connectionStatus(`连接成功 · ${result.model} · ${result.latency_ms} ms`);
+    } catch (err) {
+      connectionStatus(err.message, true);
+    } finally { button.textContent = "测试连接"; }
+  }, settingsForm);
+});
+settingsForm.addEventListener("submit", event => {
+  event.preventDefault();
+  if (!settingsUsesSecureStorage) {
+    connectionStatus("请先重新启动项目，启用系统安全存储后再保存设置。", true);
+    return;
+  }
+  const values = Object.fromEntries(new FormData(settingsForm));
+  const profile = Object.fromEntries(profileFields.map(name => [name, values[name]]));
+  const data = {...connectionInput(), llm_provider: values.llm_provider, writing_rules: values.writing_rules, profile};
+  action(async () => {
+    await api("/api/settings", data, "PUT");
+    settingsForm.elements.llm_api_key.value = "";
+    cleanDialog(settingsDialog);
+    settingsDialog.close();
+    notice("设置与个人档案已保存。");
+  }, settingsForm);
+});
+settingsDialog.addEventListener("close", () => { $("#llm-api-key").value = ""; });
+
 if ($("#experience-data")) {
   const experiences = JSON.parse($("#experience-data").textContent);
   const dialog = $("#experience-dialog");
   const form = $("#experience-form");
   let editing = null;
+  let attachedMaterials = [];
+  let newMaterialIds = new Set();
+  let previousExperienceMarkdown = null;
+  let followupState = null;
+  const markdown = $("[name=content_markdown]", form);
+  function showMaterials() {
+    const list = $("#attached-materials-list");
+    list.replaceChildren();
+    attachedMaterials.forEach(material => {
+      const row = node("li", "", "material-row");
+      row.append(node("span", `${material.filename} (${material.char_count.toLocaleString("zh-CN")} 字符)`));
+      const remove = node("button", "移除", "text-button");
+      remove.type = "button";
+      remove.setAttribute("aria-label", `移除 ${material.filename}`);
+      remove.addEventListener("click", () => {
+        if (busy) return;
+        attachedMaterials = attachedMaterials.filter(item => item.id !== material.id);
+        showMaterials();
+        markDialogDirty(dialog);
+      });
+      row.append(remove);
+      list.append(row);
+    });
+  }
+  function showFollowups(result) {
+    followupState = result;
+    $("#intake-followup-panel").hidden = !result;
+    $("#intake-questions").replaceChildren();
+    if (!result) return;
+    $("#intake-completeness-note").textContent = result.completeness_note;
+    result.follow_up_questions.forEach((question, index) => {
+      const label = node("label", `${index + 1}. ${question.aspect} · ${question.question}`);
+      const input = document.createElement("input");
+      input.type = "text";
+      input.maxLength = 3000;
+      input.dataset.followupQuestion = question.question;
+      input.placeholder = question.placeholder;
+      input.value = question.answer || "";
+      label.append(input);
+      $("#intake-questions").append(label);
+    });
+  }
+  function experienceError(message) {
+    const error = $(".form-error", form);
+    error.textContent = message;
+    error.hidden = false;
+  }
+  async function runIntake(withAnswers) {
+    if ($("#pasted-material-text").value.trim()) { experienceError("请先点击“添加片段”，将粘贴的材料挂载后再梳理。"); return; }
+    const answers = withAnswers ? $$("[data-followup-question]", form)
+      .filter(input => input.value.trim()).map(input => ({question: input.dataset.followupQuestion, answer: input.value.trim()})) : [];
+    if (withAnswers && !answers.length) { experienceError("请至少填写一项补充细节。"); return; }
+    const data = {title: form.elements.title.value, category: form.elements.category.value,
+      content_markdown: markdown.value, material_ids: attachedMaterials.map(item => item.id), supplementary_answers: answers,
+      user_instruction: $("#intake-instruction").value.trim()};
+    const before = {markdown: markdown.value, title: form.elements.title.value, category: form.elements.category.value,
+      followups: followupState ? {...followupState, follow_up_questions: followupState.follow_up_questions.map((q, index) => ({...q, answer: $$("[data-followup-question]", form)[index].value}))} : null};
+    await action(async () => {
+      const button = withAnswers ? $("#apply-followup-btn") : $("#run-intake-btn");
+      const label = button.textContent;
+      button.textContent = "正在梳理...";
+      form.setAttribute("aria-busy", "true");
+      try {
+        const result = await api("/api/agent/experiences/intake", data);
+        previousExperienceMarkdown = before;
+        markdown.value = result.structured_star_markdown;
+        if (!form.elements.title.value.trim()) form.elements.title.value = result.title_suggestion;
+        $("#undo-intake-btn").hidden = false;
+        showFollowups(result);
+        markDialogDirty(dialog);
+        if ($("#experience-preview-details").open) $("#experience-preview").innerHTML = await api("/api/preview", {text: markdown.value});
+      } finally {
+        button.textContent = label;
+        form.removeAttribute("aria-busy");
+      }
+    }, form);
+  }
+  $("#run-intake-btn").addEventListener("click", () => runIntake(false));
+  $("#apply-followup-btn").addEventListener("click", () => runIntake(true));
+  $("#undo-intake-btn").addEventListener("click", async () => {
+    if (!previousExperienceMarkdown) return;
+    markdown.value = previousExperienceMarkdown.markdown;
+    form.elements.title.value = previousExperienceMarkdown.title;
+    form.elements.category.value = previousExperienceMarkdown.category;
+    showFollowups(previousExperienceMarkdown.followups);
+    previousExperienceMarkdown = null;
+    $("#undo-intake-btn").hidden = true;
+    markDialogDirty(dialog);
+    if ($("#experience-preview-details").open) {
+      try { $("#experience-preview").innerHTML = await api("/api/preview", {text: markdown.value}); }
+      catch (err) { notice(err.message, true); }
+    }
+  });
+  $("#upload-material-btn").addEventListener("click", () => $("#material-file-input").click());
+  $("#material-file-input").addEventListener("change", event => {
+    const files = [...event.target.files];
+    event.target.value = "";
+    action(async () => {
+      for (const file of files) {
+        if (attachedMaterials.length >= 50) throw new Error("每段经历最多挂载 50 份材料。");
+        if (file.size > 50 * 1024 * 1024) throw new Error(`${file.name} 超过 50 MB，请拆分后上传。`);
+        const content_base64 = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result.split(",")[1]);
+          reader.onerror = () => reject(new Error("无法读取文件，请重新选择。"));
+          reader.readAsDataURL(file);
+        });
+        const material = await api("/api/materials", {filename: file.name, content_base64});
+        attachedMaterials.push(material);
+        newMaterialIds.add(material.id);
+        showMaterials();
+        markDialogDirty(dialog);
+      }
+    }, form);
+  });
+  $("#paste-material-btn").addEventListener("click", event => {
+    const panel = $("#paste-material-panel");
+    panel.hidden = !panel.hidden;
+    event.currentTarget.setAttribute("aria-expanded", String(!panel.hidden));
+    if (!panel.hidden) $("#pasted-material-name").focus();
+  });
+  $("#save-pasted-material-btn").addEventListener("click", () => {
+    const data = {filename: $("#pasted-material-name").value.trim() || "材料片段.txt", content_text: $("#pasted-material-text").value};
+    action(async () => {
+      if (attachedMaterials.length >= 50) throw new Error("每段经历最多挂载 50 份材料。");
+      const material = await api("/api/materials", data);
+      attachedMaterials.push(material);
+      newMaterialIds.add(material.id);
+      showMaterials();
+      markDialogDirty(dialog);
+      $("#pasted-material-name").value = "";
+      $("#pasted-material-text").value = "";
+      $("#paste-material-panel").hidden = true;
+      $("#paste-material-btn").setAttribute("aria-expanded", "false");
+    }, form);
+  });
+  dialog.addEventListener("close", () => {
+    const discarded = [...newMaterialIds];
+    newMaterialIds = new Set();
+    // Only newly uploaded, unsaved materials are discarded. Saved attachments stay intact.
+    discarded.forEach(id => api(`/api/materials/${id}`, {}, "DELETE").catch(() => {}));
+  });
   const starter = "## 背景\n\n\n## 任务\n\n\n## 行动\n\n\n## 结果\n";
   function openExperience(id = null) {
     editing = id === null ? null : experiences.find(item => item.id === Number(id));
@@ -131,7 +534,16 @@ if ($("#experience-data")) {
     $("#experience-dialog-title").textContent = editing ? `编辑经历 · v${editing.version}` : "新增经历";
     $(".form-error", form).hidden = true;
     $("#experience-preview-details").open = false;
-    dirty = false;
+    attachedMaterials = [...(editing?.materials || [])];
+    newMaterialIds = new Set();
+    previousExperienceMarkdown = null;
+    showMaterials();
+    showFollowups(null);
+    $("#intake-instruction").value = "";
+    $("#undo-intake-btn").hidden = true;
+    $("#paste-material-panel").hidden = true;
+    $("#paste-material-btn").setAttribute("aria-expanded", "false");
+    cleanDialog(dialog);
     dialog.showModal();
   }
   $("#new-experience").addEventListener("click", () => openExperience());
@@ -140,10 +552,18 @@ if ($("#experience-data")) {
   form.addEventListener("submit", event => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(form));
+    data.material_ids = attachedMaterials.map(item => item.id);
+    if ($("#pasted-material-text").value.trim()) {
+      experienceError("还有未添加的材料片段，请先点击“添加片段”或清空片段内容。");
+      return;
+    }
     if (editing) data.expected_version = editing.version;
     action(async () => {
       await api(editing ? `/api/experiences/${editing.id}` : "/api/experiences", data, editing ? "PUT" : "POST");
-      dirty = false;
+      const unused = [...newMaterialIds].filter(id => !data.material_ids.includes(id));
+      newMaterialIds.clear();
+      await Promise.allSettled(unused.map(id => api(`/api/materials/${id}`, {}, "DELETE")));
+      cleanDialog(dialog);
       location.reload();
     }, form);
   });
@@ -157,9 +577,9 @@ if ($("#experience-data")) {
     location.reload();
   })));
   $$('[data-delete-experience]').forEach(button => button.addEventListener("click", async () => {
-    if (!await ask("删除这段未被引用的经历？删除后无法恢复。")) return;
+    if (!await ask(`永久删除「${button.dataset.title}」及其关联原始材料？删除后无法恢复；岗位已保存的引用副本和投递快照会保留。`)) return;
     action(async () => {
-      await api(`/api/experiences/${button.dataset.deleteExperience}`, {}, "DELETE");
+      await api(`/api/experiences/${button.dataset.deleteExperience}`, {confirmed: true}, "DELETE");
       location.reload();
     });
   }));
@@ -168,13 +588,199 @@ if ($("#experience-data")) {
 if ($("#workspace-data")) {
   let workspace = JSON.parse($("#workspace-data").textContent);
   const frozen = workspace.status === "submitted";
+  const editable = !frozen && !workspace.archived_at;
   const id = workspace.id;
   const editor = $("#resume-markdown");
-  function node(tag, text, className = "") {
-    const el = document.createElement(tag);
-    el.textContent = text;
-    if (className) el.className = className;
-    return el;
+  let previousResumeMarkdown = null;
+  function setResume(markdown) {
+    if (markdown.length > 100000) { notice("正文超过 10 万字符，请精简后再插入。", true); return; }
+    previousResumeMarkdown = editor.value;
+    showUndo();
+    editor.value = markdown;
+    $("#word-count").textContent = `${markdown.length} 字符`;
+    setDirty(true);
+    updateEvalFreshness();
+    updatePreview();
+  }
+  function showUndo() {
+    $("#undo-tailor-btn").hidden = previousResumeMarkdown === null;
+  }
+  function reportIsCurrent() {
+    const input = workspace.agent_state?.eval_input;
+    if (!input) return false;
+    const markdown = frozen ? workspace.snapshot.frozen_markdown : (editable ? editor.value : workspace.resume_markdown);
+    const jd = frozen ? workspace.snapshot.context.jd_text : (editable ? $("#jd-text").value : workspace.jd_text);
+    const refs = frozen ? workspace.snapshot.context.experience_refs : workspace.refs;
+    const selected = !editable ? refs.map(ref => ref.experience_id) : $$('[name=experience_ids]:checked').map(el => Number(el.value));
+    if (input.resume_markdown !== markdown || input.jd_text !== jd ||
+        JSON.stringify([...selected].sort((a, b) => a - b)) !== JSON.stringify([...(input.experience_ids || [])].sort((a, b) => a - b))) return false;
+    return (input.source_experiences || []).every(source => {
+      const ref = refs.find(item => item.experience_id === source.id);
+      const currentVersion = ref?.referenced_version || Number($(`[name=experience_ids][value="${source.id}"]`)?.dataset.version);
+      return currentVersion === source.version;
+    });
+  }
+  function updateEvalFreshness() {
+    const note = $("#eval-freshness");
+    const current = reportIsCurrent();
+    if (note) {
+      note.textContent = current ? "报告对应当前正文、JD 与引用版本。" : "此报告对应先前版本。正文、JD 或选材已变化，请重新评估。";
+      note.className = current ? "form-hint" : "eval-warning";
+    }
+    const citation = $("#eval-citation-state");
+    if (citation) {
+      const passed = current && workspace.agent_state?.eval_report?.citation_check_passed;
+      citation.textContent = !current ? "旧报告的引用结论不适用于当前正文。" : passed
+        ? "事实引用编号校验通过；仍需人工核对内容与数字。" : "当前正文没有可验证的逐句引用，或存在引用问题。";
+      citation.className = `citation-state ${passed ? "good" : "low"}`;
+    }
+  }
+  function renderAgentEvalPanel() {
+    const container = $("#agent-eval-container");
+    const traceWasOpen = $(".trace-details", container)?.open || false;
+    container.replaceChildren();
+    const state = workspace.agent_state || {};
+    const trace = state.tailoring_trace;
+    const report = state.eval_report;
+    if (!trace && !report) {
+      container.append(node("p", "完成一次定制或评估后，这里会显示策略、关键词和事实来源。", "form-hint"));
+      return;
+    }
+    if (report) {
+      container.append(node("p", `综合 ${report.overall_score} 分 · ${new Date(report.evaluated_at).toLocaleString("zh-CN")}`, "form-hint"));
+      const freshness = node("p", "", "form-hint");
+      freshness.id = "eval-freshness";
+      container.append(freshness);
+      const scores = node("div", "", "eval-scores");
+      [["事实忠实度", report.faithfulness_score], ["JD 匹配度", report.jd_alignment_score],
+        ["表达含金量", report.impact_score]].forEach(([label, score]) => {
+        const card = node("div", "", "eval-card");
+        card.append(node("span", label), node("strong", `${score}`, `score-badge ${score >= 80 ? "good" : score < 60 ? "low" : ""}`));
+        scores.append(card);
+      });
+      container.append(scores);
+      const citation = node("p", report.citation_check_passed
+        ? "事实引用编号校验通过；仍需人工核对内容与数字。"
+        : "当前正文没有可验证的逐句引用，或存在引用问题。", `citation-state ${report.citation_check_passed ? "good" : "low"}`);
+      citation.id = "eval-citation-state";
+      container.append(citation);
+      updateEvalFreshness();
+      container.append(node("p", "规则评分仅供检查：关键词覆盖与数字出处不能证明语义真实。", "form-hint"));
+      if (report.hit_keywords?.length) {
+        container.append(node("h3", "已覆盖关键词"));
+        const tags = node("div", "", "eval-tags");
+        report.hit_keywords.forEach(word => tags.append(node("span", word, "eval-tag")));
+        container.append(tags);
+      }
+      if (report.missing_keywords?.length) {
+        container.append(node("h3", "尚未覆盖的 JD 关键词"));
+        const tags = node("div", "", "eval-tags");
+        report.missing_keywords.forEach(word => tags.append(node("span", word, "eval-tag muted-tag")));
+        container.append(tags);
+      }
+      if (report.cliche_words_found?.length) {
+        container.append(node("p", `表达提醒：${report.cliche_words_found.join("、")}`, "eval-warning"));
+      }
+      if (report.issues?.length) {
+        const issues = node("div", "", "eval-issues");
+        report.issues.forEach(issue => {
+          const item = node("div", "", "eval-issue");
+          item.append(node("strong", issue.message), node("p", issue.suggestion));
+          issues.append(item);
+        });
+        container.append(issues);
+      }
+    }
+    if (trace) {
+      container.append(node("h3", "最近一次定制策略"), node("p", trace.strategy_summary, "strategy-summary"));
+      if (trace.skill_gaps?.length) {
+        const gaps = node("div", "", "eval-issues");
+        trace.skill_gaps.forEach(gap => {
+          const item = node("div", "", "eval-issue");
+          item.append(node("strong", `${gap.missing_skill} · ${gap.jd_requirement}`), node("p", gap.transferable_hint));
+          gaps.append(item);
+        });
+        container.append(node("h3", "能力差距"), gaps);
+      }
+      if (trace.tailored_experiences?.length) {
+        const details = document.createElement("details");
+        details.className = "trace-details";
+        details.open = traceWasOpen;
+        details.append(node("summary", "查看逐句事实溯源（生成时版本）"));
+        const sourceFacts = new Map((trace.source_experiences || []).flatMap(exp => (exp.facts || []).map(f => [f.fact_id, f])));
+        trace.tailored_experiences.forEach(section => {
+          const group = node("section", "", "trace-group");
+          const source = (trace.source_experiences || []).find(exp => exp.id === section.experience_id);
+          group.append(node("h4", `${section.section_heading}${source ? ` · v${source.version}` : ""}`));
+          section.bullets.forEach(bullet => {
+            const item = node("article", "", "trace-item");
+            item.append(node("p", bullet.bullet_text));
+            const facts = node("div", "", "trace-facts");
+            bullet.source_fact_ids.forEach(factId => {
+              const fact = sourceFacts.get(factId);
+              const badge = node("span", factId, "fact-id");
+              if (fact) badge.title = `${fact.section}：${fact.text}`;
+              facts.append(badge);
+              if (fact) facts.append(node("span", `${fact.section}：${fact.text}`, "trace-source"));
+            });
+            item.append(facts);
+            group.append(item);
+          });
+          details.append(group);
+        });
+        container.append(details);
+      }
+    }
+  }
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      notice("已复制段落，可粘贴到右侧简历正文中。");
+    } catch { notice("复制失败，请手动选择段落复制。", true); }
+  }
+  function renderRewrite(card, ref, rewrite) {
+    let result = $(`[data-rewrite-results]`, card);
+    if (!result) { result = node("div", "", "rewrite-result"); result.dataset.rewriteResults = "true"; card.append(result); }
+    result.replaceChildren();
+    result.append(node("p", rewrite.rewrite_note, "muted small"));
+    result.append(node("pre", rewrite.markdown_block, "rewrite-preview"));
+    const facts = node("div", "", "trace-facts");
+    rewrite.bullets.forEach(bullet => {
+      bullet.source_fact_ids.forEach(factId => {
+        const fact = (ref.experience.facts || []).find(item => item.fact_id === factId);
+        facts.append(node("span", factId, "fact-id"));
+        if (fact) facts.append(node("span", `${fact.section}：${fact.text}`, "trace-source"));
+      });
+    });
+    result.append(facts);
+    if (!editable) return;
+    const actions = node("div", "", "compact-actions rewrite-actions");
+    const copy = node("button", "复制段落", "button small");
+    copy.type = "button";
+    copy.addEventListener("click", () => copyText(rewrite.markdown_block));
+    const replace = node("button", "替换 / 追加到正文", "button small");
+    replace.type = "button";
+    replace.addEventListener("click", () => {
+      if (!editable) return;
+      const lines = editor.value.split("\n");
+      const tailoredHeading = workspace.agent_state?.tailoring_trace?.tailored_experiences?.find(section => section.experience_id === ref.experience_id)?.section_heading;
+      const headingIndex = lines.findIndex(line => {
+        const match = line.match(/^###\s+(.+?)\s*$/);
+        return match && [ref.experience.title, tailoredHeading].includes(match[1]);
+      });
+      if (headingIndex < 0) {
+        setResume(`${editor.value.trimEnd()}${editor.value.trim() ? "\n\n" : ""}${rewrite.markdown_block}\n`);
+        return;
+      }
+      let end = lines.length;
+      for (let index = headingIndex + 1; index < lines.length; index++) {
+        if (/^#{1,3}\s+/.test(lines[index])) { end = index; break; }
+      }
+      lines.splice(headingIndex, end - headingIndex, ...rewrite.markdown_block.split("\n"), "");
+      setResume(lines.join("\n"));
+    });
+    actions.append(copy, replace);
+    result.append(actions);
   }
   function showReferences() {
     const container = $("#reference-cards");
@@ -185,7 +791,20 @@ if ($("#workspace-data")) {
       card.append(node("h3", ref.experience.title));
       const meta = node("div", "", "reference-meta");
       meta.append(node("span", `引用 v${ref.referenced_version}`));
-      if (ref.stale) {
+      const facts = ref.experience.facts;
+      if (Array.isArray(facts)) meta.append(node("span", `· ${facts.length} 条事实`));
+      if (editable) {
+        const rewriteToggle = node("button", "AI 重写此段", "text-button");
+        rewriteToggle.type = "button";
+        rewriteToggle.addEventListener("click", () => {
+          const box = $(`[data-rewrite-box]`, card);
+          box.hidden = !box.hidden;
+          if (!box.hidden) $("[data-rewrite-instruction]", box).focus();
+        });
+        meta.append(rewriteToggle);
+      }
+      if (ref.source_deleted) meta.append(node("span", "· 公共库原件已删除，保留引用副本", "muted"));
+      if (ref.stale && editable) {
         meta.append(node("span", `公共库 v${ref.current_version}`, "amber-text"));
         const sync = node("button", "同步材料", "text-button");
         sync.type = "button";
@@ -195,25 +814,487 @@ if ($("#workspace-data")) {
           await save();
           workspace = await api(`/api/workspaces/${id}/refs/${ref.experience_id}/sync`, {expected_updated_at: workspace.updated_at});
           showReferences();
-          notice("引用材料已同步。简历正文保留原样，请按需调整。");
+          renderAgentEvalPanel();
+          notice("材料已同步，简历正文未改动。");
         }));
         meta.append(sync);
       }
       card.append(meta);
       const details = document.createElement("details");
-      details.append(node("summary", "查看引用内容"), node("pre", ref.experience.content_markdown));
+      details.append(node("summary", "查看引用内容"));
+      if (Array.isArray(facts) && facts.length) {
+        const list = node("ul", "", "fact-list");
+        list.setAttribute("aria-label", "引用的原子事实");
+        facts.forEach(fact => {
+          const item = node("li", "", "fact-item");
+          item.append(
+            node("span", fact.fact_id, "fact-id"),
+            node("span", fact.section, "fact-section"),
+            node("span", fact.text, "fact-text"),
+          );
+          list.append(item);
+        });
+        details.append(list);
+      } else {
+        details.append(node("pre", ref.experience.content_markdown));
+      }
       card.append(details);
+      if (editable) {
+        const box = node("div", "", "rewrite-box");
+        box.hidden = true;
+        box.dataset.rewriteBox = "true";
+        const input = document.createElement("input");
+        input.type = "text";
+        input.maxLength = 1000;
+        input.placeholder = "局部指令（可选）";
+        input.setAttribute("aria-label", `${ref.experience.title} 的重写指令`);
+        input.dataset.rewriteInstruction = "true";
+        const run = node("button", "确认重写", "button small");
+        run.type = "button";
+        run.addEventListener("click", () => action(async () => {
+          if (!$$('[name=experience_ids]:checked').some(el => Number(el.value) === ref.experience_id)) throw new Error("这段经历已取消勾选，请先重新勾选或保存草稿。");
+          run.textContent = "正在重写…";
+          try {
+            const output = await api(`/api/agent/workspaces/${id}/refs/${ref.experience_id}/rewrite`, {
+              jd_text: $("#jd-text").value, user_instruction: input.value.trim(),
+            });
+            workspace.agent_state ||= {};
+            workspace.agent_state.section_rewrites ||= {};
+            workspace.agent_state.section_rewrites[String(ref.experience_id)] = {
+              ...output, source_experience: ref.experience, jd_text: $("#jd-text").value,
+            };
+            renderRewrite(card, ref, output);
+            renderAgentEvalPanel();
+          } finally { run.textContent = "确认重写"; }
+        }));
+        box.append(input, run);
+        card.append(box);
+        const cached = workspace.agent_state?.section_rewrites?.[String(ref.experience_id)];
+        if (cached?.source_experience?.version === ref.referenced_version) renderRewrite(card, ref, cached);
+      } else {
+        const cached = workspace.agent_state?.section_rewrites?.[String(ref.experience_id)];
+        if (cached?.source_experience?.version === ref.referenced_version) renderRewrite(card, ref, cached);
+      }
       container.append(card);
     });
     if (!refs.length) container.append(node("p", frozen ? "投递时未引用公共经历。" : "尚未保存引用的经历。", "form-hint"));
-    if (!frozen) $("#stale-banner").hidden = !workspace.refs.some(ref => ref.stale);
+    if (editable) $("#stale-banner").hidden = !workspace.refs.some(ref => ref.stale);
   }
   showReferences();
+  renderAgentEvalPanel();
 
   function setDirty(value) {
-    dirty = value;
-    $("#save-state").textContent = value ? "有未保存的修改" : "已保存";
+    pageDirty = value;
+    refreshDirty();
+    $("#save-state").textContent = value ? "未保存" : "已保存";
     $("#save-state").classList.toggle("dirty", value);
+  }
+  function parseMarkdownToBlocks(markdown) {
+    const lines = markdown.match(/.*?(?:\r\n|\n|$)/g)?.filter(Boolean) || [];
+    const value = line => line.replace(/\r?\n$/, "");
+    const sectionStart = index => /^##[ \t]+(?!#)(.*?)\s*$/.test(value(lines[index]));
+    let cursor = 0;
+    while (cursor < lines.length && !sectionStart(cursor)) cursor++;
+    const rootLines = lines.slice(0, cursor);
+    const nameIndex = rootLines.findIndex(line => /^#[ \t]+/.test(value(line)));
+    const name = nameIndex >= 0 ? value(rootLines[nameIndex]).replace(/^#[ \t]+/, "") : "";
+    const contactLines = rootLines.filter((_, index) => index !== nameIndex);
+    const sections = [];
+    while (cursor < lines.length) {
+      const start = cursor++;
+      while (cursor < lines.length && !sectionStart(cursor)) cursor++;
+      const sectionLines = lines.slice(start, cursor);
+      const title = value(sectionLines[0]).replace(/^##[ \t]+/, "").trim();
+      const markers = [];
+      for (let index = 1; index < sectionLines.length; index++) {
+        const match = value(sectionLines[index]).match(/^###[ \t]+(.*?)\s*$/);
+        if (match) markers.push({index, title: match[1]});
+      }
+      const looseEnd = markers[0]?.index ?? sectionLines.length;
+      const items = markers.map((marker, markerIndex) => {
+        const end = markers[markerIndex + 1]?.index ?? sectionLines.length;
+        const body = sectionLines.slice(marker.index + 1, end).map(value);
+        const subtitleIndex = body.findIndex(line => line.trim() && !/^\s*(?:[-*+]\s|\d+[.)]\s)/.test(line));
+        const subtitle = subtitleIndex >= 0 ? body[subtitleIndex] : "";
+        const rows = body.flatMap((line, index) => {
+          if (!line.trim() || index === subtitleIndex) return [];
+          const bullet = line.match(/^(\s*(?:[-*+]\s+|\d+[.)]\s+))(.*)$/);
+          return [{text: bullet ? bullet[2] : line, bullet: Boolean(bullet)}];
+        });
+        return {
+          title: marker.title,
+          subtitle,
+          lines: rows,
+          raw: sectionLines.slice(marker.index, end).join(""),
+        };
+      });
+      sections.push({
+        title,
+        loose: sectionLines.slice(1, looseEnd).map(value).join(""),
+        items,
+        raw: sectionLines.join(""),
+        dirty: false,
+      });
+    }
+    return {name, contact: contactLines.map(value).join(""), rootRaw: rootLines.join(""),
+      rootHasName: nameIndex >= 0, rootDirty: false, sections};
+  }
+  function serializeBlocksToMarkdown(blocks) {
+    let root = blocks.rootRaw;
+    if (blocks.rootDirty) {
+      root = `${blocks.name.trim() ? `# ${blocks.name.trim()}\n` : ""}${blocks.contact.replace(/\s+$/, "")}`;
+      if (root && blocks.sections.length) root += "\n\n";
+    }
+    const sections = blocks.sections.map(section => {
+      if (!section.dirty) return section.raw;
+      let result = `## ${section.title.trim()}\n`;
+      if (section.loose.trim()) result += `\n${section.loose.trimEnd()}\n`;
+      for (const item of section.items) {
+        result += `\n### ${item.title.trim() || "新项目"}\n`;
+        if (item.subtitle.trim()) result += `${item.subtitle.trimEnd()}\n`;
+        for (const line of item.lines) result += `${line.bullet ? "- " : ""}${line.text}\n`;
+      }
+      return `${result.trimEnd()}\n`;
+    });
+    return `${root}${sections.join("")}`;
+  }
+  const visualPane = $("#visual-editor-pane");
+  let visualBlocks = parseMarkdownToBlocks(editor.value);
+  let lastSelectionTarget = editor;
+  let savedPreviewSelection = "";
+  function textControl(parent, value, placeholder, className = "") {
+    const input = document.createElement("input");
+    input.type = "text";
+    input.value = value;
+    input.placeholder = placeholder;
+    if (className) input.className = className;
+    parent.append(input);
+    return input;
+  }
+  function controlButton(label, actionName, attrs = {}) {
+    const icon = actionName.includes("up") ? "↑" : actionName.includes("down") ? "↓" : "×";
+    const button = node("button", icon, "icon-control");
+    button.type = "button";
+    button.dataset.action = actionName;
+    for (const [key, value] of Object.entries(attrs)) button.dataset[key] = value;
+    button.setAttribute("aria-label", label);
+    button.title = label;
+    return button;
+  }
+  function renderVisualEditor() {
+    visualPane.replaceChildren();
+    const root = node("section", "", "resume-block visual-root");
+    root.append(node("span", "个人抬头", "root-label"));
+    const name = textControl(root, visualBlocks.name, "姓名", "resume-item-title");
+    name.dataset.rootField = "name";
+    name.setAttribute("aria-label", "姓名");
+    const contact = document.createElement("textarea");
+    contact.rows = 2;
+    contact.value = visualBlocks.contact.replace(/\n+$/, "");
+    contact.placeholder = "联系方式 / 简介，如：电话：... | 邮箱：...";
+    contact.setAttribute("aria-label", "联系方式 / 简介");
+    contact.dataset.rootField = "contact";
+    root.append(contact);
+    visualPane.append(root);
+    visualBlocks.sections.forEach((section, sectionIndex) => {
+      const card = node("section", "", "resume-block");
+      const heading = node("div", "", "resume-block-heading");
+      const title = textControl(heading, section.title, "模块标题");
+      title.dataset.sectionTitle = sectionIndex;
+      title.setAttribute("aria-label", "模块标题");
+      const controls = node("div", "", "block-controls");
+      controls.append(
+        controlButton("上移模块", "move-section-up", {section: sectionIndex}),
+        controlButton("下移模块", "move-section-down", {section: sectionIndex}),
+        controlButton("删除模块", "delete-section", {section: sectionIndex}),
+      );
+      heading.append(controls);
+      card.append(heading);
+      const loose = document.createElement("textarea");
+      loose.rows = Math.max(1, Math.min(4, section.loose.split("\n").length));
+      loose.value = section.loose.replace(/\n+$/, "");
+      loose.placeholder = "模块说明（可选）";
+      loose.dataset.sectionLoose = sectionIndex;
+      loose.setAttribute("aria-label", `${section.title} 模块说明`);
+      card.append(loose);
+      section.items.forEach((item, itemIndex) => {
+        const itemCard = node("article", "", "resume-item-block");
+        const titleInput = textControl(itemCard, item.title, "项目 / 单位名称", "resume-item-title");
+        titleInput.dataset.itemTitle = sectionIndex;
+        titleInput.dataset.itemIndex = itemIndex;
+        titleInput.setAttribute("aria-label", "项目 / 单位主标题");
+        const subtitle = textControl(itemCard, item.subtitle, "副标题 / 角色 / 技术栈 / 起止时间");
+        subtitle.dataset.itemSubtitle = sectionIndex;
+        subtitle.dataset.itemIndex = itemIndex;
+        subtitle.setAttribute("aria-label", "副标题与时间");
+        const lines = node("div", "", "resume-line-list");
+        item.lines.forEach((line, lineIndex) => {
+          const row = node("div", "", "resume-line-row");
+          const input = textControl(row, line.text, line.bullet ? "要点内容" : "补充说明", `resume-line-input${line.bullet ? " bullet-line" : ""}`);
+          input.dataset.lineSection = sectionIndex;
+          input.dataset.lineItem = itemIndex;
+          input.dataset.lineIndex = lineIndex;
+          input.dataset.lineBullet = String(line.bullet);
+          input.setAttribute("aria-label", line.bullet ? `要点 ${lineIndex + 1}` : `补充内容 ${lineIndex + 1}`);
+          row.append(
+            controlButton("上移", "move-line-up", {section: sectionIndex, item: itemIndex, line: lineIndex}),
+            controlButton("下移", "move-line-down", {section: sectionIndex, item: itemIndex, line: lineIndex}),
+            controlButton("删除", "delete-line", {section: sectionIndex, item: itemIndex, line: lineIndex}),
+          );
+          lines.append(row);
+        });
+        const addLine = node("button", "+ 新增要点", "text-button add-line");
+        addLine.type = "button";
+        addLine.dataset.action = "add-line";
+        addLine.dataset.section = sectionIndex;
+        addLine.dataset.item = itemIndex;
+        itemCard.append(lines, addLine);
+        const removeItem = node("button", "删除项目 / 子项", "text-button danger add-line");
+        removeItem.type = "button";
+        removeItem.dataset.action = "delete-item";
+        removeItem.dataset.section = sectionIndex;
+        removeItem.dataset.item = itemIndex;
+        itemCard.append(removeItem);
+        card.append(itemCard);
+      });
+      const addItem = node("button", "+ 新增项目 / 子项", "text-button add-line");
+      addItem.type = "button";
+      addItem.dataset.action = "add-item";
+      addItem.dataset.section = sectionIndex;
+      card.append(addItem);
+      visualPane.append(card);
+    });
+    const addSection = node("div", "", "visual-add-section");
+    const sectionName = textControl(addSection, "", "新模块名称");
+    sectionName.id = "new-visual-section-title";
+    const addSectionButton = node("button", "+ 新增模块", "button small");
+    addSectionButton.type = "button";
+    addSectionButton.dataset.action = "add-section";
+    addSection.append(addSectionButton);
+    visualPane.append(addSection);
+  }
+  function syncVisualMarkdown() {
+    editor.value = serializeBlocksToMarkdown(visualBlocks);
+    setDirty(true);
+    $("#word-count").textContent = `${editor.value.length} 字符`;
+    updateEvalFreshness();
+    updatePreview();
+    renderHighlightPills();
+  }
+  function markVisualSection(sectionIndex) {
+    visualBlocks.sections[sectionIndex].dirty = true;
+    syncVisualMarkdown();
+  }
+  if (editable) {
+    renderVisualEditor();
+    $$("[data-editor-mode]").forEach(tab => tab.addEventListener("click", () => {
+      const sourceMode = tab.dataset.editorMode === "source";
+      $$("[data-editor-mode]").forEach(option => {
+        option.classList.toggle("selected", option === tab);
+        option.setAttribute("aria-pressed", String(option === tab));
+      });
+      visualPane.hidden = sourceMode;
+      editor.hidden = !sourceMode;
+      if (sourceMode) editor.focus();
+    }));
+    visualPane.addEventListener("focusin", event => {
+      if (event.target.matches("input,textarea")) lastSelectionTarget = event.target;
+    });
+    visualPane.addEventListener("input", event => {
+      const target = event.target;
+      if (target.dataset.rootField) {
+        visualBlocks[target.dataset.rootField] = target.dataset.rootField === "contact" ? `${target.value}\n` : target.value;
+        visualBlocks.rootDirty = true;
+        syncVisualMarkdown();
+      } else if (target.dataset.sectionTitle !== undefined) {
+        visualBlocks.sections[Number(target.dataset.sectionTitle)].title = target.value;
+        markVisualSection(Number(target.dataset.sectionTitle));
+      } else if (target.dataset.sectionLoose !== undefined) {
+        visualBlocks.sections[Number(target.dataset.sectionLoose)].loose = target.value;
+        markVisualSection(Number(target.dataset.sectionLoose));
+      } else if (target.dataset.itemTitle !== undefined) {
+        const s = Number(target.dataset.itemTitle), i = Number(target.dataset.itemIndex);
+        visualBlocks.sections[s].items[i].title = target.value;
+        markVisualSection(s);
+      } else if (target.dataset.itemSubtitle !== undefined) {
+        const s = Number(target.dataset.itemSubtitle), i = Number(target.dataset.itemIndex);
+        visualBlocks.sections[s].items[i].subtitle = target.value;
+        markVisualSection(s);
+      } else if (target.dataset.lineSection !== undefined) {
+        const s = Number(target.dataset.lineSection), i = Number(target.dataset.lineItem), l = Number(target.dataset.lineIndex);
+        visualBlocks.sections[s].items[i].lines[l].text = target.value;
+        markVisualSection(s);
+      }
+    });
+    visualPane.addEventListener("click", event => {
+      const button = event.target.closest("[data-action]");
+      if (!button) return;
+      const {action: actionName} = button.dataset;
+      const s = Number(button.dataset.section), i = Number(button.dataset.item), l = Number(button.dataset.line);
+      if (actionName === "move-section-up" && s > 0) [visualBlocks.sections[s - 1], visualBlocks.sections[s]] = [visualBlocks.sections[s], visualBlocks.sections[s - 1]];
+      else if (actionName === "move-section-down" && s < visualBlocks.sections.length - 1) [visualBlocks.sections[s + 1], visualBlocks.sections[s]] = [visualBlocks.sections[s], visualBlocks.sections[s + 1]];
+      else if (actionName === "delete-section") visualBlocks.sections.splice(s, 1);
+      else if (actionName === "add-item") visualBlocks.sections[s].items.push({title: "", subtitle: "", lines: [], raw: "", dirty: true});
+      else if (actionName === "delete-item") visualBlocks.sections[s].items.splice(i, 1);
+      else if (actionName === "add-line") visualBlocks.sections[s].items[i].lines.push({text: "", bullet: true});
+      else if (actionName === "delete-line") visualBlocks.sections[s].items[i].lines.splice(l, 1);
+      else if (actionName === "move-line-up" && l > 0) [visualBlocks.sections[s].items[i].lines[l - 1], visualBlocks.sections[s].items[i].lines[l]] = [visualBlocks.sections[s].items[i].lines[l], visualBlocks.sections[s].items[i].lines[l - 1]];
+      else if (actionName === "move-line-down" && l < visualBlocks.sections[s].items[i].lines.length - 1) [visualBlocks.sections[s].items[i].lines[l + 1], visualBlocks.sections[s].items[i].lines[l]] = [visualBlocks.sections[s].items[i].lines[l], visualBlocks.sections[s].items[i].lines[l + 1]];
+      else if (actionName === "add-section") {
+        const title = $("#new-visual-section-title").value.trim();
+        if (!title) { $("#new-visual-section-title").focus(); return; }
+        visualBlocks.sections.push({title, loose: "", items: [], raw: "", dirty: true});
+        $("#new-visual-section-title").value = "";
+      } else return;
+      if (s >= 0 && visualBlocks.sections[s]) visualBlocks.sections[s].dirty = true;
+      visualBlocks.sections.forEach(section => { if (!section.raw) section.dirty = true; });
+      renderVisualEditor();
+      syncVisualMarkdown();
+    });
+    editor.addEventListener("input", () => {
+      visualBlocks = parseMarkdownToBlocks(editor.value);
+      renderVisualEditor();
+      setDirty(true);
+      $("#word-count").textContent = `${editor.value.length} 字符`;
+      updateEvalFreshness();
+      updatePreview();
+      renderHighlightPills();
+    });
+  }
+  function setMarkdown(next) {
+    editor.value = next;
+    if (editable) {
+      visualBlocks = parseMarkdownToBlocks(next);
+      renderVisualEditor();
+    }
+    editor.dispatchEvent(new Event("input", {bubbles: true}));
+  }
+  function wrapSelection(target) {
+    const start = target.selectionStart, end = target.selectionEnd;
+    if (start === undefined || end <= start) return false;
+    let value = target.value;
+    const alreadyBold = value.slice(start - 2, start) === "**" && value.slice(end, end + 2) === "**";
+    if (alreadyBold) {
+      value = `${value.slice(0, start - 2)}${value.slice(start, end)}${value.slice(end + 2)}`;
+      target.value = value;
+      target.setSelectionRange(start - 2, end - 2);
+    } else {
+      target.value = `${value.slice(0, start)}**${value.slice(start, end)}**${value.slice(end)}`;
+      target.setSelectionRange(start + 2, end + 2);
+    }
+    target.dispatchEvent(new Event("input", {bubbles: true}));
+    return true;
+  }
+  function boldRangeInMarkdown(start, length) {
+    if (start < 0 || length < 1) return false;
+    const end = start + length;
+    const alreadyBold = editor.value.slice(start - 2, start) === "**" && editor.value.slice(end, end + 2) === "**";
+    const value = editor.value;
+    editor.value = alreadyBold
+      ? `${value.slice(0, start - 2)}${value.slice(start, end)}${value.slice(end + 2)}`
+      : `${value.slice(0, start)}**${value.slice(start, end)}**${value.slice(end)}`;
+    editor.dispatchEvent(new Event("input", {bubbles: true}));
+    return true;
+  }
+  function toggleSelectedBold() {
+    if (lastSelectionTarget && wrapSelection(lastSelectionTarget)) return;
+    const selected = savedPreviewSelection || window.getSelection()?.toString().trim() || "";
+    if (selected.length < 2 || selected.length > 30) { notice("请先选择 2～30 个字的亮点。", true); return; }
+    const start = editor.value.indexOf(selected);
+    if (!boldRangeInMarkdown(start, selected.length)) notice("选中的文字未在简历源码中找到，请检查是否有重复或格式差异。", true);
+    savedPreviewSelection = "";
+  }
+  $("#resume-preview").addEventListener("mousedown", () => { lastSelectionTarget = null; });
+  function toggleColonPrefixes() {
+    const matches = [...editor.value.matchAll(/^(\s*(?:[-*+]\s+|\d+[.)]\s+))(\*\*([^*]{1,12})\*\*|([^:：\n]{1,12}))([:：])/gm)];
+    if (!matches.length) { notice("没有找到 12 字以内并以冒号分隔的小标题。", true); return; }
+    const unbold = matches.every(match => Boolean(match[3]));
+    const next = editor.value.replace(/^(\s*(?:[-*+]\s+|\d+[.)]\s+))(\*\*([^*]{1,12})\*\*|([^:：\n]{1,12}))([:：])/gm,
+      (_match, prefix, _whole, strong, plain, colon) => `${prefix}${unbold ? (strong || plain) : `**${strong || plain}**`}${colon}`);
+    setMarkdown(next);
+  }
+  function highlightCandidates(markdown) {
+    const candidates = new Set();
+    for (const match of markdown.matchAll(/\*\*([^*\n]{2,48})\*\*/g)) candidates.add(match[1]);
+    for (const match of markdown.matchAll(/(?:ROC[-\s]?AUC|AUC|F1|准确率|召回率|精确率|提升|降低|Top[- ]?\d+%?)\s*(?:达到|为|至|[:：])?\s*\d+(?:\.\d+)?%?|\d+(?:\.\d+)?%\s*(?:准确率|召回率|精确率|提升|降低)?|\d+(?:,\d{3})*(?:\.\d+)?\s*(?:条|个|项|次|秒|毫秒|分钟|小时|天|人|篇|名|张|倍|万元|元|GB|MB|ms|s)/gi)) candidates.add(match[0].trim());
+    const stack = ["Python", "pandas", "scikit-learn", "SQLite", "FastAPI", "GWO-Optuna", "SVR", "LSTM", "Agent", "Git", "SQL", "NumPy", "PyTorch", "RAG", "Embedding", "PostgreSQL"];
+    for (const token of stack) if (new RegExp(`(^|[^A-Za-z0-9_])${token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_])`, "i").test(markdown)) candidates.add(token);
+    return [...candidates].filter(word => word.length > 1 && markdown.includes(word)).sort((a, b) => a.localeCompare(b, "zh-CN"));
+  }
+  function renderHighlightPills() {
+    const bar = $("#highlight-pills-bar");
+    if (!bar) return;
+    bar.replaceChildren();
+    for (const word of highlightCandidates(editor.value)) {
+      const active = editor.value.includes(`**${word}**`);
+      const pill = node("button", active ? `B ${word} ✓` : `+ ${word}`, `highlight-pill${active ? " active" : ""}`);
+      pill.type = "button";
+      pill.setAttribute("aria-pressed", String(active));
+      pill.addEventListener("mousedown", event => event.preventDefault());
+      pill.addEventListener("click", () => {
+        let value = editor.value;
+        const ranges = [];
+        let index = 0;
+        while ((index = value.indexOf(word, index)) >= 0) {
+          const before = index > 0 ? value[index - 1] : "";
+          const after = value[index + word.length] || "";
+          const latin = /^[A-Za-z0-9_]$/.test(word[0]);
+          if (latin && (/^[A-Za-z0-9_]$/.test(before) || /^[A-Za-z0-9_]$/.test(after))) { index += word.length; continue; }
+          const strong = value.slice(index - 2, index) === "**" && value.slice(index + word.length, index + word.length + 2) === "**";
+          if (strong === active) ranges.push({index, strong});
+          index += word.length;
+        }
+        for (const range of ranges.reverse()) {
+          const start = range.index;
+          value = range.strong
+            ? `${value.slice(0, start - 2)}${value.slice(start, start + word.length)}${value.slice(start + word.length + 2)}`
+            : `${value.slice(0, start)}**${value.slice(start, start + word.length)}**${value.slice(start + word.length)}`;
+        }
+        if (ranges.length) setMarkdown(value);
+      });
+      bar.append(pill);
+    }
+  }
+  if (editable) {
+    $("#toggle-bold-btn").addEventListener("mousedown", event => event.preventDefault());
+    $("#toggle-bold-btn").addEventListener("click", toggleSelectedBold);
+    $("#bold-colon-prefix-btn").addEventListener("click", toggleColonPrefixes);
+    document.addEventListener("selectionchange", () => {
+      const active = document.activeElement;
+      if (active === editor || active?.matches("#visual-editor-pane input,#visual-editor-pane textarea")) lastSelectionTarget = active;
+    });
+    $("#resume-preview").addEventListener("mouseup", () => {
+      savedPreviewSelection = window.getSelection()?.toString().trim() || "";
+    });
+    $("#resume-preview").addEventListener("keyup", () => {
+      savedPreviewSelection = window.getSelection()?.toString().trim() || "";
+    });
+    document.addEventListener("keydown", event => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "b") {
+        if (document.activeElement === editor || document.activeElement?.matches("#visual-editor-pane input,#visual-editor-pane textarea")) {
+          event.preventDefault();
+          toggleSelectedBold();
+        }
+      }
+    });
+    renderHighlightPills();
+    updateResumePhoto(workspace, $("#resume-preview"));
+    $("#show-photo-toggle").addEventListener("change", event => {
+      workspace.show_photo = event.currentTarget.checked;
+      const data = $("#workspace-data");
+      const serialized = JSON.parse(data.textContent);
+      serialized.show_photo = workspace.show_photo;
+      data.textContent = JSON.stringify(serialized);
+      updateResumePhoto(workspace, $("#resume-preview"));
+      setDirty(true);
+    });
+    document.addEventListener("photo-updated", event => {
+      workspace.photo_available = event.detail.photo_available;
+      workspace.photo_version = event.detail.photo_version;
+      updateResumePhoto(workspace, $("#resume-preview"));
+    });
+  } else {
+    updateResumePhoto(workspace, $("#resume-preview"));
   }
   let previewTimer;
   let previewSequence = 0;
@@ -223,26 +1304,83 @@ if ($("#workspace-data")) {
       const html = await api("/api/preview", {text: editor.value});
       if (sequence !== previewSequence) return;
       $("#resume-preview").innerHTML = html;
-      if (!editor.value) $("#resume-preview").append(node("p", "在左侧写下简历，预览会显示在这里。", "preview-placeholder"));
+      if (!editor.value) $("#resume-preview").append(node("p", "输入简历正文后将在此预览。", "preview-placeholder"));
+      updateResumePhoto(workspace, $("#resume-preview"));
     } catch (err) { notice(err.message, true); }
   }
+  function currentEvaluation() {
+    return {
+      jd_text: $("#jd-text").value,
+      resume_markdown: editor.value,
+      experience_ids: $$('[name=experience_ids]:checked').map(el => Number(el.value)),
+    };
+  }
+  if (editable) {
+    $("#run-tailor-btn").addEventListener("click", () => action(async () => {
+      const button = $("#run-tailor-btn");
+      button.textContent = "正在生成…";
+      $("#studio").setAttribute("aria-busy", "true");
+      try {
+        const selected = $$('[name=experience_ids]:checked').map(el => Number(el.value));
+        const before = editor.value;
+        const result = await api(`/api/agent/workspaces/${id}/tailor`, {
+          company: $("#company").value, position: $("#position").value,
+          jd_text: $("#jd-text").value, resume_markdown: editor.value,
+          experience_ids: selected, user_instruction: $("#tailor-instruction").value.trim(),
+        });
+        previousResumeMarkdown = before;
+        setMarkdown(result.tailoring.full_resume_markdown);
+        $("#word-count").textContent = `${editor.value.length} 字符`;
+        setDirty(true);
+        workspace.agent_state = result.agent_state;
+        showUndo();
+        renderAgentEvalPanel();
+        await updatePreview();
+        notice("定制简历已生成，核对后保存草稿。");
+      } finally {
+        button.textContent = "AI 生成 / 微调简历";
+        $("#studio").removeAttribute("aria-busy");
+      }
+    }));
+    $("#undo-tailor-btn").addEventListener("click", async () => {
+      if (previousResumeMarkdown === null) return;
+      setMarkdown(previousResumeMarkdown);
+      previousResumeMarkdown = null;
+      showUndo();
+      $("#word-count").textContent = `${editor.value.length} 字符`;
+      setDirty(true);
+      updateEvalFreshness();
+      await updatePreview();
+    });
+    $("#run-eval-btn").addEventListener("click", () => action(async () => {
+      await api(`/api/agent/workspaces/${id}/evaluate`, currentEvaluation());
+      workspace.agent_state = (await api(`/api/workspaces/${id}`, undefined, "GET")).agent_state;
+      renderAgentEvalPanel();
+      notice("质量评估已更新。");
+    }));
+  }
   async function save() {
-    if (frozen) return;
+    if (!editable) return;
     for (const field of [$("#company"), $("#position")]) {
       if (!field.value.trim()) throw new Error("请填写公司和岗位名称。");
     }
     workspace = await api(`/api/workspaces/${id}`, {
       company: $("#company").value, position: $("#position").value, jd_text: $("#jd-text").value,
       resume_markdown: editor.value,
+      show_photo: $("#show-photo-toggle").checked,
       experience_ids: $$('[name=experience_ids]:checked').map(el => Number(el.value)),
       expected_updated_at: workspace.updated_at,
     }, "PUT");
     setDirty(false);
+    workspace.agent_state = workspace.agent_state || {};
     showReferences();
+    renderAgentEvalPanel();
   }
-  if (!frozen) {
-    $$("input,textarea", $("#studio")).forEach(el => el.addEventListener("input", () => setDirty(true)));
+  if (editable) {
+    $$("#company,#position,#jd-text,[name=experience_ids]", $("#studio")).forEach(el => el.addEventListener("input", () => { setDirty(true); updateEvalFreshness(); }));
     editor.addEventListener("input", () => {
+      setDirty(true);
+      updateEvalFreshness();
       clearTimeout(previewTimer);
       previewSequence++;
       previewTimer = setTimeout(updatePreview, 250);
@@ -263,12 +1401,13 @@ if ($("#workspace-data")) {
     document.addEventListener("keydown", event => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
+        if ($("dialog[open]")) return;
         action(async () => { await save(); notice("草稿已保存。"); });
       }
     });
   }
   $("#export-pdf").addEventListener("click", () => action(async () => {
-    if (!frozen) await save();
+    if (editable) await save();
     const response = await fetch(`/api/workspaces/${id}/pdf`);
     if (!response.ok) {
       const error = await response.json();
@@ -280,6 +1419,6 @@ if ($("#workspace-data")) {
     link.download = `resume-${id}.pdf`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
-    notice("PDF 已生成，请查看浏览器下载。");
+    notice("PDF 已生成。");
   }));
 }

@@ -1,16 +1,119 @@
 {% extends 'base.html' %}
 {% block content %}
-<section class="page-heading"><div><p class="eyebrow">EXPERIENCE LIBRARY</p><h1>让经历，成为积累。</h1><p class="subtitle">记录你做过的事，为不同机会找到合适的表达。</p></div><button class="button primary" id="new-experience">＋ 新增经历</button></section>
-<div class="library-intro"><span class="intro-number">{{ experiences | rejectattr('archived_at') | list | length }}<small>段可用经历</small></span><p>这里保存原始经历。岗位中的定制与改写各自独立，<br>公共内容更新后，会提醒相关草稿查看。</p><span class="intro-label">你的经历资产</span></div>
-<section class="list-section"><div class="list-toolbar"><div class="tabs" role="group" aria-label="按归档状态筛选"><button class="tab selected" data-filter="active" aria-pressed="true">可用经历</button><button class="tab" data-filter="archived" aria-pressed="false">已归档</button><button class="tab" data-filter="all" aria-pressed="false">全部</button></div><label class="search"><span class="sr-only">搜索经历</span><input id="list-search" type="search" placeholder="搜索经历名称或分类…"></label></div>
-{% if experiences %}<div class="experience-list">
-{% for e in experiences %}
-<article class="experience-card" data-list-item data-state="{{ 'archived' if e.archived_at else 'active' }}" data-search="{{ e.title }} {{ e.category }}" {{ 'hidden' if e.archived_at else '' }}><div class="experience-top"><div><span class="category">{{ e.category }}</span><span class="mono muted">v{{ e.version }}</span>{% if e.archived_at %}<span class="badge">已归档</span>{% endif %}<h2>{{ e.title }}</h2></div><button class="button small" data-edit-experience="{{ e.id }}">编辑经历</button></div><details><summary>查看经历正文</summary><div class="prose experience-content">{{ e.content_markdown | markdown | safe }}</div></details><div class="experience-bottom"><span class="muted">被 {{ e.reference_count }} 个岗位引用 <span class="separator">·</span> 更新于 <time datetime="{{ e.updated_at }}">{{ e.updated_at[:10] }}</time></span><div>{% if e.archived_at %}<button class="text-button" data-archive="{{ e.id }}" data-value="false">恢复经历</button>{% else %}<button class="text-button" data-archive="{{ e.id }}" data-value="true">归档</button>{% endif %}{% if not e.reference_count %}<button class="text-button danger" data-delete-experience="{{ e.id }}">删除</button>{% endif %}</div></div></article>
-{% endfor %}</div><div id="no-results" class="empty compact" hidden>没有符合条件的经历。</div>
-{% else %}<div class="empty"><div class="empty-symbol">02</div><h2>你的经历，值得被好好记录</h2><p>从一段项目、科研、比赛或实习开始，用 STAR 梳理背景、任务、行动和结果。</p><button class="button primary" id="first-experience">新增第一段经历</button></div>{% endif %}
-</section><div class="quiet-note"><span>小提示</span><p>记录具体行动与真实结果；暂时没有量化数据，也可以先保存已确认的事实。</p></div>
+<section class="page-heading">
+  <h1>公共经历库</h1>
+  <button class="button primary" id="new-experience">＋ 新增经历</button>
+</section>
+<section class="list-section">
+  <div class="list-toolbar">
+    <div class="tabs" role="group" aria-label="按归档状态筛选">
+      <button class="tab selected" data-filter="active" aria-pressed="true">可用经历 <span>{{ experiences | rejectattr('archived_at') | list | length }}</span></button>
+      <button class="tab" data-filter="archived" aria-pressed="false">已归档</button>
+      <button class="tab" data-filter="all" aria-pressed="false">全部</button>
+    </div>
+    <label class="search"><span class="sr-only">搜索经历</span><input id="list-search" type="search" placeholder="搜索经历名称或分类…"></label>
+  </div>
+  {% if experiences %}
+  <div class="experience-list">
+    {% for e in experiences %}
+    <article class="experience-card" data-list-item data-state="{{ 'archived' if e.archived_at else 'active' }}" data-search="{{ e.title }} {{ e.category }}" {{ 'hidden' if e.archived_at else '' }}>
+      <div class="experience-top">
+        <div class="experience-title">
+          <h2>{{ e.title }}</h2>
+          <span class="category">{{ e.category }}</span>
+          <span class="mono muted">v{{ e.version }}</span>
+          {% if e.facts is defined %}<span class="muted small">{{ e.facts | length }} 条事实</span>{% endif %}
+          {% if e.materials is defined and e.materials %}<span class="muted small">· {{ e.materials | length }} 份原始材料</span>{% endif %}
+          {% if e.archived_at %}<span class="badge">已归档</span>{% endif %}
+        </div>
+        <button class="button small" data-edit-experience="{{ e.id }}">编辑经历</button>
+      </div>
+      <details>
+        <summary>查看经历正文</summary>
+        <div class="prose experience-content">{{ e.content_markdown | markdown | safe }}</div>
+        {% if e.facts %}
+        <ul class="fact-list" aria-label="经历原子事实">
+          {% for f in e.facts %}
+          <li class="fact-item">
+            <span class="fact-id">{{ f.fact_id }}</span>
+            <span class="fact-section">{{ f.section }}</span>
+            <span class="fact-text">{{ f.text }}</span>
+          </li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+      </details>
+      <div class="experience-bottom">
+        <span class="muted">被 {{ e.reference_count }} 个岗位引用 <span class="separator">·</span> 更新于 <time datetime="{{ e.updated_at }}">{{ e.updated_at[:10] }}</time></span>
+        <div>
+          {% if e.archived_at %}
+          <button class="text-button" data-archive="{{ e.id }}" data-value="false">恢复经历</button>
+          {% else %}
+          <button class="text-button" data-archive="{{ e.id }}" data-value="true">归档</button>
+          {% endif %}
+          {% if e.archived_at %}<button class="text-button danger" data-delete-experience="{{ e.id }}" data-title="{{ e.title }}">永久删除</button>{% endif %}
+        </div>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  <div id="no-results" class="empty compact" hidden>没有符合条件的经历。</div>
+  {% else %}
+  <div class="empty">
+    <h2>暂无公共经历</h2>
+    <p>录入项目、科研、比赛或实习经历，供不同岗位简历复用。</p>
+    <button class="button primary" id="first-experience">新增经历</button>
+  </div>
+  {% endif %}
+</section>
 <div id="experience-data" hidden>{{ experiences | tojson }}</div>
 {% endblock %}
 {% block dialogs %}
-<dialog id="experience-dialog" class="wide-dialog"><form id="experience-form"><div class="dialog-heading"><div><p class="eyebrow">EXPERIENCE</p><h2 id="experience-dialog-title">新增经历</h2></div><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div><div class="form-grid"><label>经历名称<input name="title" required maxlength="200" placeholder="例如：校园数据分析项目"></label><label>经历分类<select name="category">{% for c in categories %}<option>{{ c }}</option>{% endfor %}</select></label></div><label>经历正文 <span class="optional">Markdown · STAR</span><textarea name="content_markdown" class="markdown-input" rows="16" required maxlength="50000"></textarea></label><details id="experience-preview-details"><summary>预览正文</summary><div id="experience-preview" class="prose"></div></details><p class="form-hint">内容变化后版本号 +1；相关岗位只收到提醒，已有简历不会自动改写。</p><p class="form-error" role="alert" hidden></p><div class="dialog-actions"><button type="button" class="button" data-close>取消</button><button type="submit" class="button primary">保存经历</button></div></form></dialog>
+<dialog id="experience-dialog" class="wide-dialog" aria-labelledby="experience-dialog-title">
+  <form id="experience-form">
+    <div class="dialog-heading">
+      <h2 id="experience-dialog-title">新增经历</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭">×</button>
+    </div>
+    <div class="form-grid">
+      <label>经历名称<input name="title" required maxlength="200" placeholder="例如：校园数据分析项目"></label>
+      <label>经历分类<select name="category">{% for c in categories %}<option>{{ c }}</option>{% endfor %}</select></label>
+    </div>
+    <section class="materials-box" aria-labelledby="materials-title">
+      <div class="section-tools"><h3 id="materials-title">原始材料</h3><div class="compact-actions">
+        <button type="button" class="button small" id="upload-material-btn">+ 上传代码 / 论文 / 文档</button>
+        <button type="button" class="button small" id="paste-material-btn" aria-expanded="false" aria-controls="paste-material-panel">+ 粘贴材料片段</button>
+      </div></div>
+      <input type="file" id="material-file-input" accept=".md,.txt,.py,.js,.ts,.sql,.json,.csv,.tex,.yaml,.yml,.html,.docx,.pdf" multiple hidden>
+      <ul id="attached-materials-list" class="material-list" aria-label="已挂载材料"></ul>
+      <div id="paste-material-panel" hidden>
+        <label>材料名称<input id="pasted-material-name" maxlength="255" placeholder="例如：实验手记"></label>
+        <label>材料内容<textarea id="pasted-material-text" rows="4" maxlength="200000" placeholder="粘贴代码、笔记或论文中的相关文字"></textarea></label>
+        <div class="compact-actions"><button type="button" class="button small" id="save-pasted-material-btn">添加片段</button></div>
+      </div>
+      <p class="form-hint">单文件最多 50 MB、提取文本最多 20 万字符。采编每份取前 15,000 字符，总计最多 60,000 字符；扫描 PDF 需先转文字。材料关联随经历一起保存。</p>
+    </section>
+    <div class="section-tools editor-tools">
+      <label for="experience-markdown">经历正文 <span class="optional">Markdown · STAR</span></label>
+      <div class="compact-actions"><input type="text" id="intake-instruction" class="inline-command-input" aria-label="经历整理指令" maxlength="500" placeholder="整理指令（可选，如：突出模型改进与实验指标，压缩背景）"><button type="button" class="button small" id="run-intake-btn">AI 从材料/草稿梳理 STAR</button><button type="button" class="button small" id="undo-intake-btn" hidden>撤回 AI 改写</button></div>
+    </div>
+    <textarea id="experience-markdown" name="content_markdown" class="markdown-input" rows="16" required maxlength="50000"></textarea>
+    <section id="intake-followup-panel" class="followup-panel" aria-labelledby="followup-title" hidden>
+      <h3 id="followup-title">待补充的事实</h3>
+      <p id="intake-completeness-note" class="small"></p>
+      <div id="intake-questions"></div>
+      <div class="compact-actions followup-actions"><button type="button" class="button small" id="apply-followup-btn">将补充细节融入正文</button></div>
+    </section>
+    <details id="experience-preview-details">
+      <summary>预览正文</summary>
+      <div id="experience-preview" class="prose"></div>
+    </details>
+    <p class="form-hint">修改正文或材料关联后版本号 +1；岗位会收到更新提醒，已有简历不会自动改写。</p>
+    <p class="form-error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" class="button" data-close>取消</button>
+      <button type="submit" class="button primary">保存经历</button>
+    </div>
+  </form>
+</dialog>
 {% endblock %}

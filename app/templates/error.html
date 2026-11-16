@@ -1,2 +1,8 @@
 {% extends 'base.html' %}
-{% block content %}<div class="empty"><p class="eyebrow">WORKBENCH</p><h1>暂时无法完成操作</h1><p>{{ message }}</p><a class="button primary" href="/workspaces">返回岗位申请</a></div>{% endblock %}
+{% block content %}
+<div class="empty error-page">
+  <h1>暂时无法完成操作</h1>
+  <p>{{ message }}</p>
+  <a class="button primary" href="/workspaces">返回岗位申请</a>
+</div>
+{% endblock %}

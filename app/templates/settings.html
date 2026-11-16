@@ -1,0 +1,54 @@
+<dialog id="settings-dialog" class="wide-dialog" aria-labelledby="settings-title">
+  <form id="settings-form">
+    <div class="dialog-heading">
+      <h2 id="settings-title">设置与个人档案</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭">×</button>
+    </div>
+    <section class="settings-section" aria-labelledby="llm-title">
+      <h3 id="llm-title">大模型接口</h3>
+      <div class="settings-grid">
+        <label>服务商<select id="llm-provider" name="llm_provider">
+          <option value="deepseek">DeepSeek（推荐）</option>
+          <option value="qwen">通义千问（百炼）</option>
+          <option value="moonshot">Moonshot（Kimi）</option>
+          <option value="glm">智谱 GLM</option>
+          <option value="openai">OpenAI</option>
+          <option value="custom">自定义兼容接口</option>
+        </select></label>
+        <label>模型名称<input id="llm-model" name="llm_model" required maxlength="200" autocomplete="off"></label>
+      </div>
+      <label>接口地址（Base URL）<input id="llm-base-url" name="llm_base_url" type="url" required maxlength="1000" placeholder="https://api.deepseek.com/v1" autocomplete="off"></label>
+      <label>API Key<input id="llm-api-key" name="llm_api_key" type="password" maxlength="4096" autocomplete="new-password" spellcheck="false" placeholder="输入新密钥；留空保持已保存的密钥"></label>
+      <p id="api-key-status" class="form-hint"></p>
+      <div class="connection-row"><p id="llm-test-status" class="form-hint connection-status" role="status" aria-live="polite"></p><button type="button" class="button small" id="test-llm-btn" aria-describedby="llm-test-status">测试连接</button></div>
+    </section>
+    <section class="settings-section" aria-labelledby="profile-title">
+      <h3 id="profile-title">个人基础档案</h3>
+      <div class="photo-settings-row">
+        <div class="settings-photo-preview" id="settings-photo-preview"><span id="settings-photo-empty">无照片</span></div>
+        <div class="photo-settings-actions">
+          <div class="compact-actions">
+            <button type="button" class="button small" id="upload-photo-btn">上传证件照（≤3MB）</button>
+            <button type="button" class="text-button danger" id="remove-photo-btn" hidden>移除照片</button>
+          </div>
+          <input type="file" id="photo-file-input" accept="image/jpeg,image/png,image/webp" hidden>
+          <p class="form-hint">支持 JPG / PNG / WebP，不超过 3MB；可在简历预览与 PDF 右上角显示。</p>
+          <p id="photo-error" class="form-error" role="alert" hidden></p>
+        </div>
+      </div>
+      <div class="settings-grid">
+        <label>姓名<input name="full_name" maxlength="200" autocomplete="name"></label>
+        <label>电话<input name="phone" maxlength="100" type="tel" autocomplete="tel"></label>
+        <label>邮箱<input name="email" maxlength="320" type="email" autocomplete="email"></label>
+        <label>求职意向 / 城市<input name="location_or_target" maxlength="500"></label>
+      </div>
+      <label>教育背景 <span class="optional">Markdown</span><textarea name="education_markdown" rows="3" maxlength="10000" placeholder="学校、专业、学历及就读时间"></textarea></label>
+      <label>专业技能清单 <span class="optional">Markdown</span><textarea name="skills_markdown" rows="3" maxlength="10000" placeholder="已掌握的语言、工具和方法"></textarea></label>
+      <label>荣誉与奖项 <span class="optional">Markdown</span><textarea name="honors_markdown" rows="2" maxlength="10000"></textarea></label>
+      <label>全局简历写作要求<textarea name="writing_rules" rows="5" maxlength="10000"></textarea></label>
+    </section>
+    <p id="settings-storage-note" class="form-hint">个人档案保存在本机数据库。API Key 需要通过系统安全存储保管。测试连接会请求所填接口；采编会把档案、写作要求和所选材料发送给该服务商。</p>
+    <p class="form-error" role="alert" hidden></p>
+    <div class="dialog-actions"><button type="button" class="button" data-close>取消</button><button type="submit" class="button primary">保存设置</button></div>
+  </form>
+</dialog>
