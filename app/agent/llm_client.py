@@ -124,7 +124,7 @@ class LLMClient:
                             "role": "user",
                             "content": "上次输出校验失败："
                             + json.dumps(errors, ensure_ascii=False)
-                            + "。请按系统中的 JSON Schema 修复，仅返回完整 JSON，包含四段 STAR 和 2～3 个追问。",
+                            + "。请按系统中的 JSON Schema 修复，仅返回完整 JSON，包含四段 STAR 和最多 0～2 个高价值追问；若信息已足够或处于补充融合阶段，追问必须为空。",
                         },
                     ]
                 )

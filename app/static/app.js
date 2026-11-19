@@ -408,11 +408,12 @@ if ($("#experience-data")) {
   }
   function showFollowups(result) {
     followupState = result;
-    $("#intake-followup-panel").hidden = !result;
+    const questions = result?.follow_up_questions || [];
+    $("#intake-followup-panel").hidden = !result || questions.length === 0;
     $("#intake-questions").replaceChildren();
     if (!result) return;
     $("#intake-completeness-note").textContent = result.completeness_note;
-    result.follow_up_questions.forEach((question, index) => {
+    questions.forEach((question, index) => {
       const label = node("label", `${index + 1}. ${question.aspect} · ${question.question}`);
       const input = document.createElement("input");
       input.type = "text";
@@ -451,6 +452,7 @@ if ($("#experience-data")) {
         if (!form.elements.title.value.trim()) form.elements.title.value = result.title_suggestion;
         $("#undo-intake-btn").hidden = false;
         showFollowups(result);
+        if (!result.follow_up_questions.length) notice("经历已梳理为 STAR 结构，核心要素完整，可直接核对并保存。");
         markDialogDirty(dialog);
         if ($("#experience-preview-details").open) $("#experience-preview").innerHTML = await api("/api/preview", {text: markdown.value});
       } finally {
@@ -461,6 +463,10 @@ if ($("#experience-data")) {
   }
   $("#run-intake-btn").addEventListener("click", () => runIntake(false));
   $("#apply-followup-btn").addEventListener("click", () => runIntake(true));
+  $("#dismiss-intake-followup-btn").addEventListener("click", () => {
+    $("#intake-followup-panel").hidden = true;
+    $("#experience-markdown").focus();
+  });
   $("#undo-intake-btn").addEventListener("click", async () => {
     if (!previousExperienceMarkdown) return;
     markdown.value = previousExperienceMarkdown.markdown;

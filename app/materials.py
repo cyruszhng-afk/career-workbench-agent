@@ -3,6 +3,7 @@
 import base64
 import binascii
 import importlib
+import re
 import zipfile
 from io import BytesIO
 from pathlib import PurePosixPath
@@ -40,9 +41,11 @@ def extract_docx(data):
             raise UserError("Word 文档含不支持的 XML 声明，请另存后上传。")
         root = ElementTree.fromstring(xml)
         ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
-        return "\n".join(
-            "".join(t.text or "" for t in p.findall(".//w:t", ns))
-            for p in root.findall(".//w:p", ns)
+        return clean_extracted_text(
+            "\n".join(
+                "".join(t.text or "" for t in p.findall(".//w:t", ns))
+                for p in root.findall(".//w:p", ns)
+            )
         )
     except (
         zipfile.BadZipFile,
@@ -72,7 +75,12 @@ def extract_pdf(data):
                     parts.append(page.get_text())
                     if sum(map(len, parts)) > MAX_TEXT_CHARS:
                         raise UserError("PDF 提取文本过长，请拆分后上传。")
-                return "\n".join(parts)
+                text = clean_extracted_text("\n".join(parts))
+                if not text:
+                    raise UserError(
+                        "该 PDF 未检测到可提取的文字层（可能是纯图片扫描件），请上传文字版 PDF 或直接粘贴文本。"
+                    )
+                return text
         except UserError:
             raise
         except Exception:
@@ -86,11 +94,22 @@ def extract_pdf(data):
             parts.append(page.extract_text() or "")
             if sum(map(len, parts)) > MAX_TEXT_CHARS:
                 raise UserError("PDF 提取文本过长，请拆分后上传。")
-        return "\n".join(parts)
+        text = clean_extracted_text("\n".join(parts))
+        if not text:
+            raise UserError(
+                "该 PDF 未检测到可提取的文字层（可能是纯图片扫描件），请上传文字版 PDF 或直接粘贴文本。"
+            )
+        return text
     except UserError:
         raise
     except Exception:
         raise UserError("无法解析 PDF，请确认文件有效且未加密。") from None
+
+
+def clean_extracted_text(text):
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
+    text = re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", text)
+    return text.strip()
 
 
 def parse_material(filename, *, content_base64=None, content_text=None):

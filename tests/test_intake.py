@@ -29,6 +29,7 @@ def output(answer="交付可运行的数据清洗脚本。"):
     return {
         "title_suggestion": "数据整理工具",
         "category_suggestion": "项目",
+        "is_sufficient": False,
         "structured_star_markdown": "## 背景\n待补充\n## 任务\n整理数据\n## 行动\n使用 Python 清洗数据。\n## 结果\n"
         + answer,
         "completeness_note": "已知技术行动，量化结果和个人分工待补充。",
@@ -201,6 +202,41 @@ def test_markdown_gb18030_code_docx_pdf_and_paste_parsers(client):
         json={"filename": "简历.pdf", "content_base64": encoded(resume_pdf("# 示例\n使用 Python"))},
     )
     assert result.status_code == 201 and "使用 Python" in result.json()["preview_snippet"]
+    stored_pdf = client.app.state.store.get_material(result.json()["id"])
+    assert "使用 Python" in stored_pdf["content_text"]
+    assert "二进制内容" not in result.text
+
+
+def test_pdf_extraction_removes_control_characters_and_explains_missing_text(monkeypatch):
+    import app.materials
+
+    class FakePage:
+        def __init__(self, text):
+            self.text = text
+
+        def extract_text(self):
+            return self.text
+
+    class FakeReader:
+        def __init__(self, text):
+            self.is_encrypted = False
+            self.pages = [FakePage(text)]
+
+    reader = FakeReader("结果\x00提升 30%\x0b\n\n\n\n已交付")
+    original = importlib.import_module
+
+    def load_parser(name):
+        if name == "pypdf":
+            return type("PdfModule", (), {"PdfReader": lambda _stream: reader})
+        return original(name)
+
+    monkeypatch.setattr(app.materials.importlib, "import_module", load_parser)
+    _, _, text = parse_material("paper.pdf", content_base64=encoded(b"%PDF-test"))
+    assert text == "结果提升 30%\n\n已交付"
+
+    reader.pages = [FakePage("\x00\x01\n\n")]
+    with pytest.raises(UserError, match="未检测到可提取的文字层"):
+        parse_material("scan.pdf", content_base64=encoded(b"%PDF-test"))
 
 
 @pytest.mark.parametrize(
@@ -359,6 +395,9 @@ def test_intake_http_followup_cycle_does_not_save_until_user_confirms(client, mo
     )
     second = client.post("/api/agent/experiences/intake", json=data)
     assert second.status_code == 200 and "2,000" in second.json()["structured_star_markdown"]
+    assert second.json()["is_sufficient"] is True
+    assert second.json()["follow_up_questions"] == []
+    assert "严禁提出任何新追问" in calls[1][0]["content"]
     assert client.get("/api/experiences").json() == []
     saved = client.post(
         "/api/experiences",
@@ -396,13 +435,19 @@ def test_llm_reflection_retry_fences_and_strict_schema(monkeypatch):
         client.intake(messages)
     for invalid in [
         {**output(), "category_suggestion": "其他"},
-        {**output(), "follow_up_questions": []},
+        {**output(), "is_sufficient": True},
+        {**output(), "follow_up_questions": output()["follow_up_questions"] * 2},
         {**output(), "structured_star_markdown": "## 行动\n空"},
         {**output(), "extra": "value"},
         {**output(), "title_suggestion": 7},
     ]:
         with pytest.raises(ValidationError):
             ExperienceIntakeOutput.model_validate(invalid)
+
+    complete = output()
+    complete.update(is_sufficient=True, follow_up_questions=[])
+    parsed = ExperienceIntakeOutput.model_validate(complete)
+    assert parsed.is_sufficient and parsed.follow_up_questions == []
 
 
 def test_urllib_transport_request_and_error_sanitization(monkeypatch):
@@ -488,6 +533,7 @@ def test_new_dialogs_keep_csp_and_escape_user_content(client):
         "run-intake-btn",
         "undo-intake-btn",
         "apply-followup-btn",
+        "dismiss-intake-followup-btn",
     ):
         assert f'id="{dom_id}"' in html
 

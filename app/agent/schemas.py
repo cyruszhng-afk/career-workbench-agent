@@ -3,7 +3,7 @@
 import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class Contract(BaseModel):
@@ -24,11 +24,25 @@ class SupplementaryAnswer(Contract):
 class ExperienceIntakeOutput(Contract):
     title_suggestion: str = Field(min_length=1, max_length=200, description="精炼的经历名称建议")
     category_suggestion: Literal["实习", "项目", "科研", "比赛"]
+    is_sufficient: bool = Field(
+        default=True,
+        description="当前经历的核心事实（背景/任务、核心动作/技术栈、主要结果/指标）是否已达到可写进简历的完整度",
+    )
     structured_star_markdown: str = Field(
         min_length=1, max_length=50000, description="标准 STAR 正文"
     )
     completeness_note: str = Field(min_length=1, max_length=1000, description="客观说明事实完整度")
-    follow_up_questions: list[FollowUpQuestion] = Field(min_length=2, max_length=3)
+    follow_up_questions: list[FollowUpQuestion] = Field(
+        default_factory=list,
+        max_length=2,
+        description="最多 0～2 个高价值问题；若 is_sufficient 为 true 必须为空列表",
+    )
+
+    @model_validator(mode="after")
+    def sufficient_experience_has_no_questions(self):
+        if self.is_sufficient and self.follow_up_questions:
+            raise ValueError("经历已达到可写入简历的完整度时不得提出追问")
+        return self
 
     @field_validator("structured_star_markdown")
     @classmethod

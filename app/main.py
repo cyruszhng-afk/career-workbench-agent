@@ -329,7 +329,11 @@ def create_app(db_path: str | Path | None = None):
             profile=settings["profile"],
             user_instruction=data.user_instruction,
         )
-        return llm.intake(convert_intake_to_llm(ctx, ExperienceIntakeSkill()))
+        result = llm.intake(convert_intake_to_llm(ctx, ExperienceIntakeSkill()))
+        result = result.model_copy(update={"follow_up_questions": result.follow_up_questions[:2]})
+        if data.supplementary_answers:
+            result = result.model_copy(update={"is_sufficient": True, "follow_up_questions": []})
+        return result
 
     def tailoring_context(workspace, selected, data):
         return transform_tailoring_context(
