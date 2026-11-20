@@ -2,6 +2,42 @@
 {% set frozen = workspace.status == 'submitted' %}
 {% set snap = workspace.snapshot %}
 {% set editable = not frozen and not workspace.archived_at %}
+{% set current_density = workspace.layout_density | default('standard') %}
+{% macro resume_canvas() %}
+<div class="pane-label preview-heading">
+  <div class="preview-status"><span>PDF 预览</span><span id="pdf-preview-status" class="pdf-preview-status" role="status">正在排版…</span></div>
+  <div class="density-switcher" role="group" aria-label="排版密度">
+    {% for density, label in [('relaxed', '宽松'), ('standard', '标准'), ('compact', '紧凑')] %}
+    <button type="button" class="density-tab{{ ' selected' if current_density == density else '' }}" data-density="{{ density }}" aria-pressed="{{ 'true' if current_density == density else 'false' }}" {{ 'disabled' if not editable else '' }}>{{ label }}</button>
+    {% endfor %}
+  </div>
+</div>
+<div id="pdf-preview-message" class="pdf-preview-message" hidden>
+  <span id="pdf-preview-error" role="status"></span>
+  <button type="button" class="button small" id="pdf-preview-retry" hidden>重试</button>
+</div>
+<div id="pdf-preview-view" hidden>
+  <div class="pdf-preview-controls">
+    <div id="pdf-page-controls" class="pdf-page-controls" role="group" aria-label="预览页码" hidden>
+      <button type="button" class="button small" id="pdf-prev-page">上一页</button>
+      <span id="pdf-current-page" role="status"></span>
+      <button type="button" class="button small" id="pdf-next-page">下一页</button>
+    </div>
+    <label for="pdf-zoom">缩放</label>
+    <select id="pdf-zoom">
+      <option value="fit">适应宽度</option>
+      <option value="0.75">75%</option>
+      <option value="1">100%</option>
+      <option value="1.25">125%</option>
+      <option value="1.5">150%</option>
+    </select>
+  </div>
+  <div class="pdf-preview-stage" id="pdf-preview-stage">
+    <div class="pdf-preview-page" id="pdf-preview-page"></div>
+  </div>
+</div>
+{% endmacro %}
+{% block page_scripts %}<script src="{{ url_for('static', path='resume-preview.js') }}" defer></script>{% endblock %}
 {% block content %}
 <section class="page-heading studio-heading">
   <div class="studio-identity">
@@ -90,7 +126,7 @@
       <span id="save-state" class="save-state">{{ '已冻结' if frozen else ('已归档' if workspace.archived_at else '已保存') }}</span>
     </div>
     {% if not editable %}
-    <div id="resume-preview" class="prose resume-preview frozen-preview">{{ (snap.frozen_markdown if frozen else workspace.resume_markdown) | markdown | safe }}</div>
+    <div class="preview-pane">{{ resume_canvas() }}</div>
     {% else %}
     <div class="command-bar">
       <input type="text" id="tailor-instruction" aria-label="简历定制或微调指令" maxlength="1000" placeholder="输入定制侧重点或局部修改指令（留空则按 JD 自动生成完整简历）…">
@@ -110,15 +146,12 @@
         <textarea id="resume-markdown" class="markdown-input" maxlength="100000" spellcheck="false" placeholder="# 你的姓名&#10;电话：... | 邮箱：...&#10;&#10;## 教育背景&#10;学校 / 专业 / 毕业时间&#10;&#10;## 项目经历&#10;从左侧选择经历，将适合这个岗位的内容整理到这里。" hidden>{{ workspace.resume_markdown }}</textarea>
       </div>
       <div class="preview-pane">
-        <div class="pane-label">预览</div>
-        <div id="resume-preview" class="prose resume-preview">
-          {% if workspace.resume_markdown %}{{ workspace.resume_markdown | markdown | safe }}{% else %}<p class="preview-placeholder">输入简历正文后将在此预览。</p>{% endif %}
-        </div>
+        {{ resume_canvas() }}
       </div>
     </div>
     {% endif %}
     <div class="editor-footer">
-      <span>{{ '投递快照不受公共经历后续修改影响。' if frozen else ('导出前保存草稿 · PDF 为 A4 单页' if editable else '归档资料只读，可恢复后继续编辑。') }}</span>
+      <span>{{ '投递快照不受公共经历后续修改影响。' if frozen else ('导出时保存草稿 · 缩放仅影响预览' if editable else '归档资料只读，可恢复后继续编辑。') }}</span>
       {% if editable %}<span id="word-count">{{ workspace.resume_markdown | length }} 字符</span>{% endif %}
     </div>
   </section>

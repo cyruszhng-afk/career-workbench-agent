@@ -169,7 +169,7 @@ class Database:
         try:
             with self.transaction(write=True) as connection:
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
-                if version > 6:
+                if version > 7:
                     raise UserError("数据库版本较新，请使用匹配的新版工作台。", 409)
                 # executescript commits an existing transaction, so begin inside it.
                 connection.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
@@ -193,6 +193,11 @@ class Database:
                     connection.execute(
                         "ALTER TABLE job_workspaces ADD COLUMN show_photo INTEGER NOT NULL "
                         "DEFAULT 1 CHECK (show_photo IN (0,1))"
+                    )
+                if "layout_density" not in workspace_columns:
+                    connection.execute(
+                        "ALTER TABLE job_workspaces ADD COLUMN layout_density TEXT NOT NULL "
+                        "DEFAULT 'standard' CHECK (layout_density IN ('relaxed','standard','compact'))"
                     )
                 settings_columns = {
                     row["name"] for row in connection.execute("PRAGMA table_info(user_settings)")
@@ -236,7 +241,7 @@ class Database:
                 )
                 cleanup_needed = cleanup_needed or version < 4
                 if not cleanup_needed:
-                    connection.execute("PRAGMA user_version = 6")
+                    connection.execute("PRAGMA user_version = 7")
         except Exception:
             if created_reference:
                 self.secrets.discard(created_reference)
@@ -246,7 +251,7 @@ class Database:
             # filesystem backups cannot be erased by a database migration.
             self._compact_migrated_database()
             with self.transaction(write=True) as connection:
-                connection.execute("PRAGMA user_version = 6")
+                connection.execute("PRAGMA user_version = 7")
 
     def _migrate_lifecycle(self, connection):
         # A reference's experience_id identifies its saved source, which may be

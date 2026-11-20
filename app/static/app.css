@@ -999,14 +999,6 @@ textarea.markdown-input {
   min-width: 0;
   background: var(--paper);
 }
-.resume-preview {
-  padding: 20px;
-  overflow-wrap: anywhere;
-}
-.preview-placeholder {
-  color: var(--muted);
-  font-size: 13px;
-}
 .editor-footer {
   display: flex;
   align-items: center;
@@ -1071,32 +1063,6 @@ textarea.markdown-input {
   border-left: 2px solid #C9C7BF;
   color: var(--muted);
 }
-.frozen-preview {
-  max-width: 780px;
-  min-height: 560px;
-  margin: auto;
-  padding: 28px 36px;
-}
-.resume-header-with-photo {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 76px;
-  align-items: start;
-  gap: 20px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--ink);
-}
-.resume-header-copy { min-width: 0; }
-.resume-header-copy h1 { margin: 0 0 5px; }
-.resume-header-copy p { margin: 0 0 4px; }
-.resume-photo {
-  display: block;
-  width: 76px;
-  height: 102px;
-  object-fit: cover;
-  border: 1px solid var(--line);
-  background: var(--soft);
-}
-.resume-header-divider { display: none; }
 .photo-settings-row {
   display: flex;
   align-items: center;
@@ -1155,27 +1121,48 @@ textarea.markdown-input {
 .resume-block-heading > input { flex: 1; min-width: 0; margin: 0; }
 .visual-editor-pane .line-control { flex: 0 0 auto; padding: 3px 5px; border: 0; background: transparent; color: var(--muted); font-size: 11px; cursor: pointer; }
 .visual-editor-pane .add-line { margin-top: 8px; }
+.visual-item-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+.visual-item-footer .add-line {
+  position: static;
+  flex-shrink: 0;
+  margin: 0;
+  white-space: nowrap;
+}
+.visual-item-footer .danger { margin-left: auto; }
+.visual-bullet-row { align-items: flex-start; }
+.visual-bullet-input {
+  field-sizing: content;
+  width: 100%;
+  min-height: 44px;
+  line-height: 1.6;
+  resize: vertical;
+  overflow-wrap: anywhere;
+}
 .visual-root { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .visual-root .root-label { grid-column: 1 / -1; color: var(--muted); font-size: 11px; }
 .visual-root input, .visual-root textarea, .resume-block textarea { margin: 0; font-size: 12px; }
 .visual-add-section { display: flex; gap: 6px; align-items: center; }
 .visual-add-section input { flex: 1; min-width: 0; margin: 0; }
-.resume-header-with-photo .resume-header-copy { min-height: 102px; }
 @media (max-width: 760px) {
   .photo-settings-row { align-items: flex-start; }
   .visual-root { grid-template-columns: minmax(0, 1fr); }
   .highlight-toolbar { align-items: flex-start; }
   .highlight-pills-details { margin-left: 0; }
-  .resume-header-with-photo { gap: 12px; }
 }
 
 /* Smaller windows keep the same controls in a stacked layout */
 @media (min-width: 1500px) {
   .studio-grid {
     grid-template-columns: 280px minmax(0, 1fr);
-  }
-  .resume-preview {
-    padding: 24px;
   }
 }
 @media (max-width: 1180px) {
@@ -1312,9 +1299,6 @@ textarea.markdown-input {
     align-items: flex-start;
     flex-direction: column;
     gap: 4px;
-  }
-  .frozen-preview {
-    padding: 20px;
   }
   .editor-footer {
     align-items: flex-start;
@@ -1652,4 +1636,93 @@ textarea.markdown-input {
   .sidebar nav {
     flex-wrap: wrap;
   }
+}
+
+/* PDF preview */
+.preview-heading, .preview-status, .density-switcher {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.preview-heading { justify-content: space-between; flex-wrap: wrap; }
+.preview-status { flex-wrap: wrap; }
+.density-switcher { gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 5px; background: var(--soft); }
+.density-tab { padding: 3px 8px; border: 1px solid transparent; border-radius: 3px; background: transparent; color: var(--muted); font-size: 11px; white-space: nowrap; cursor: pointer; }
+.density-tab.selected { border-color: var(--line); background: var(--paper); color: var(--ink); }
+.density-tab:disabled { cursor: default; opacity: 0.7; }
+.density-tab.selected:disabled { opacity: 1; }
+.pdf-preview-status {
+  padding: 2px 7px;
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.pdf-preview-status[data-tone="ok"] { background: var(--green-bg); color: var(--green); }
+.pdf-preview-status[data-tone="overflow"] { background: var(--amber-bg); color: var(--amber); }
+.pdf-preview-message {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.pdf-preview-controls, .pdf-page-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pdf-preview-controls {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.pdf-page-controls { margin-right: auto; font-variant-numeric: tabular-nums; }
+.pdf-preview-controls label { margin: 0; }
+.pdf-preview-controls select { width: auto; margin: 0; padding: 4px 6px; font-size: inherit; }
+.pdf-preview-stage {
+  max-height: 82vh;
+  padding: 16px;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  background: #eeede8;
+}
+.pdf-preview-page {
+  position: relative;
+  margin-inline: auto;
+  background: #fff;
+  box-shadow: 0 1px 5px #00000016;
+}
+.pdf-preview-page canvas { display: block; width: 100%; height: 100%; }
+
+/* Selectable text over the PDF canvas. PDF.js provides each glyph run's geometry. */
+.pdf-text-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  text-align: initial;
+  text-size-adjust: none;
+  -webkit-text-size-adjust: none;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+}
+.pdf-text-layer :is(span, br) {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0 0;
+}
+.pdf-text-layer > :not(.markedContent), .pdf-text-layer .markedContent span:not(.markedContent) {
+  font-size: calc(var(--text-scale-factor) * var(--font-height, 0));
+  transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1)) scale(calc(1 / var(--min-font-size)));
+}
+.pdf-text-layer .markedContent { display: contents; }
+.pdf-text-layer ::selection { background: #4b83c34d; }
+@media (max-width: 1450px) {
+  .editor-columns { grid-template-columns: minmax(0, 1fr); }
+  .writing-pane { border-right: 0; border-bottom: 1px solid var(--line); }
 }
