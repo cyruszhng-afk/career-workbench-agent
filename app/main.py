@@ -26,6 +26,7 @@ from app.agent.skills import (
 )
 from app.configuration import SettingsInput
 from app.database import Database
+from app.layout import LayoutDensity
 from app.lifecycle import STAGE_COLOR_NAMES, STAGE_COLORS
 from app.materials import MAX_FILE_BYTES, parse_material
 from app.pdf_export import resume_pdf
@@ -92,10 +93,16 @@ class WorkspaceUpdate(WorkspaceInput, RevisionInput):
     resume_markdown: str = Field(max_length=100000)
     experience_ids: list[int] = Field(max_length=200)
     show_photo: bool = True
+    layout_density: LayoutDensity = "standard"
 
 
 class PreviewInput(Input):
     text: str = Field(max_length=100000)
+
+
+class ResumePdfInput(PreviewInput):
+    show_photo: bool
+    layout_density: LayoutDensity = "standard"
 
 
 class LLMTestInput(Input):
@@ -132,6 +139,7 @@ class EvaluationInput(Input):
     jd_text: str = Field(max_length=50000)
     resume_markdown: str = Field(max_length=100000)
     experience_ids: list[int] = Field(max_length=200)
+    layout_density: LayoutDensity = "standard"
 
 
 class TailoringInput(EvaluationInput):
@@ -143,6 +151,7 @@ class TailoringInput(EvaluationInput):
 class RewriteInput(Input):
     jd_text: str = Field(default="", max_length=50000)
     user_instruction: str = Field(default="", max_length=1000)
+    layout_density: LayoutDensity = "standard"
 
 
 def create_app(db_path: str | Path | None = None):
@@ -185,7 +194,8 @@ def create_app(db_path: str | Path | None = None):
         response.headers["Cache-Control"] = "no-store"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'self'; style-src 'self'; "
-            "img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'"
+            "img-src 'self'; connect-src 'self'; worker-src 'self'; "
+            "frame-ancestors 'none'; base-uri 'self'"
         )
         return response
 
@@ -344,6 +354,7 @@ def create_app(db_path: str | Path | None = None):
             user_instruction=getattr(data, "user_instruction", ""),
             selected_experiences=selected,
             user_settings=store.get_settings(),
+            layout_density=data.layout_density,
         )
 
     def run_writing_skill(ctx, skill):
@@ -360,6 +371,7 @@ def create_app(db_path: str | Path | None = None):
             "experience_ids": [e["id"] for e in ctx.selected_experiences],
             "source_experiences": ctx.selected_experiences,
             "profile": ctx.profile,
+            "layout_density": ctx.layout_density,
         }
 
     @app.post("/api/agent/workspaces/{item_id}/tailor")
@@ -370,7 +382,12 @@ def create_app(db_path: str | Path | None = None):
         ctx = tailoring_context(workspace, selected, data)
         output = run_writing_skill(ctx, ResumeTailoringSkill())
         report = evaluate_resume(
-            ctx.jd_text, output.full_resume_markdown, ctx.valid_facts, ctx.profile, output
+            ctx.jd_text,
+            output.full_resume_markdown,
+            ctx.valid_facts,
+            ctx.profile,
+            output,
+            layout_density=ctx.layout_density,
         )
         trace = {
             **output.model_dump(),
@@ -396,6 +413,8 @@ def create_app(db_path: str | Path | None = None):
             raise UserError("该岗位没有引用这段经历，请先勾选并保存草稿。", 404)
         if "jd_text" not in data.model_fields_set:
             data.jd_text = workspace["jd_text"]
+        if "layout_density" not in data.model_fields_set:
+            data.layout_density = workspace["layout_density"]
         ctx = tailoring_context(workspace, [ref["experience"]], data)
         output = run_writing_skill(ctx, SingleExperienceRewriteSkill())
         store.save_workspace_agent_state(
@@ -428,7 +447,12 @@ def create_app(db_path: str | Path | None = None):
                 {key: trace[key] for key in ResumeTailoringOutput.model_fields}
             )
         report = evaluate_resume(
-            ctx.jd_text, data.resume_markdown, ctx.valid_facts, ctx.profile, output
+            ctx.jd_text,
+            data.resume_markdown,
+            ctx.valid_facts,
+            ctx.profile,
+            output,
+            layout_density=ctx.layout_density,
         )
         store.save_workspace_agent_state(
             item_id,
@@ -475,7 +499,7 @@ def create_app(db_path: str | Path | None = None):
 
     @app.put("/api/workspaces/{item_id}")
     def update_workspace(item_id: int, data: WorkspaceUpdate):
-        return store.save_workspace(item_id, data.model_dump())
+        return store.save_workspace(item_id, data.model_dump(exclude_unset=True))
 
     @app.post("/api/workspaces/{item_id}/archive")
     def archive_workspace(item_id: int, data: WorkspaceArchiveInput):
@@ -502,16 +526,34 @@ def create_app(db_path: str | Path | None = None):
     def preview(data: PreviewInput):
         return HTMLResponse(render_markdown(data.text))
 
-    @app.get("/api/workspaces/{item_id}/pdf")
-    def pdf(item_id: int):
-        source = store.export_source(item_id, with_photo=True)
-        content = resume_pdf(source["text"], photo_bytes=source["photo_bytes"])
+    def pdf_response(item_id: int, content: bytes):
         return Response(
             content,
             media_type="application/pdf",
             headers={
                 "Content-Disposition": f'attachment; filename="resume-{item_id}.pdf"',
             },
+        )
+
+    @app.get("/api/workspaces/{item_id}/pdf")
+    def pdf(item_id: int, allow_multiple_pages: bool = False):
+        source = store.export_source(item_id, with_photo=True)
+        return pdf_response(
+            item_id,
+            resume_pdf(
+                source["text"],
+                photo_bytes=source["photo_bytes"],
+                layout_density=source["layout_density"],
+                allow_multiple_pages=allow_multiple_pages,
+            ),
+        )
+
+    @app.post("/api/workspaces/{item_id}/pdf")
+    def draft_pdf(item_id: int, data: ResumePdfInput):
+        photo = store.draft_export_photo(item_id, data.show_photo)
+        return pdf_response(
+            item_id,
+            resume_pdf(data.text, photo, data.layout_density, allow_multiple_pages=True),
         )
 
     @app.get("/api/workspaces/{item_id}/photo")

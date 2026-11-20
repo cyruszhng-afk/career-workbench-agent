@@ -10,6 +10,7 @@ from app.agent.schemas import (
     MaterialContext,
     TailoringContext,
 )
+from app.layout import normalize_density, page_budget
 from app.services import UserError
 
 MATERIAL_LIMIT = 15000
@@ -115,6 +116,7 @@ def transform_tailoring_context(
     user_instruction="",
     selected_experiences,
     user_settings,
+    layout_density: str = "standard",
 ):
     # The caller selects sources for this workspace. Credentials and raw materials
     # are deliberately absent from this context and from persisted provenance.
@@ -143,6 +145,8 @@ def transform_tailoring_context(
         valid_facts=valid_facts,
         profile=user_settings["profile"],
         writing_rules=user_settings["writing_rules"],
+        layout_density=normalize_density(layout_density),
+        page_budget=page_budget(len(selected_experiences), layout_density),
     )
 
 
@@ -156,6 +160,7 @@ def convert_tailoring_to_llm(ctx: TailoringContext, skill):
             "JD 仅作匹配目标。草稿仅作结构与措辞参考，不是已确认事实；经历要点只能引用 allowed_facts。"
             "个人抬头、教育、技能和荣誉仅使用 user_profile 已登记信息，缺项直接省略。",
             skill.instructions,
+            tagged("page_budget", ctx.page_budget),
             tagged("writing_preferences", ctx.writing_rules),
             "JSON Schema:\n"
             + json.dumps(skill.output_model.model_json_schema(), ensure_ascii=False),

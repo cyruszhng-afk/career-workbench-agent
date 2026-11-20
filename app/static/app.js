@@ -212,60 +212,6 @@ function renderSettingsPhoto(hasPhoto) {
     preview.append(image);
   }
 }
-function refreshWorkspacePhoto() {
-  const workspace = $("#workspace-data");
-  if (!workspace) return;
-  const details = JSON.parse(workspace.textContent);
-  const toggle = $("#show-photo-toggle");
-  details.photo_available = true;
-  details.photo_version = Date.now().toString();
-  workspace.textContent = JSON.stringify(details);
-  updateResumePhoto(details, $("#resume-preview"));
-  document.dispatchEvent(new CustomEvent("photo-updated", {detail: details}));
-}
-function updateResumePhoto(workspace, preview) {
-  if (!preview) return;
-  const previousHeader = preview.querySelector(".resume-header-with-photo");
-  const previousCopy = previousHeader?.querySelector(".resume-header-copy");
-  if (previousHeader && previousCopy) {
-    while (previousCopy.firstChild) preview.insertBefore(previousCopy.firstChild, previousHeader);
-    previousHeader.remove();
-  }
-  const enabled = workspace.status === "submitted"
-    ? Boolean(workspace.snapshot?.context?.show_photo && workspace.snapshot?.context?.has_frozen_photo)
-    : Boolean(workspace.show_photo && workspace.photo_available && $("#show-photo-toggle")?.checked !== false);
-  if (!enabled) return;
-  const heading = preview.querySelector("h1");
-  const header = document.createElement("div");
-  header.className = "resume-header-with-photo";
-  const copy = node("div", "", "resume-header-copy");
-  const image = document.createElement("img");
-  image.className = "resume-photo";
-  image.alt = "证件照";
-  image.src = `/api/workspaces/${workspace.id}/photo?v=${encodeURIComponent(workspace.photo_version || "")}`;
-  image.addEventListener("error", () => { image.remove(); }, {once: true});
-  if (heading) {
-    const elements = [heading];
-    let next = heading.nextElementSibling;
-    while (next && !next.matches("h2")) {
-      elements.push(next);
-      next = next.nextElementSibling;
-    }
-    const whitespace = [];
-    for (let sibling = heading.nextSibling; sibling && sibling !== next;) {
-      const current = sibling;
-      sibling = sibling.nextSibling;
-      if (current.nodeType === Node.TEXT_NODE && !current.textContent.trim()) whitespace.push(current);
-      else if (current.nodeType === Node.ELEMENT_NODE) whitespace.push(current);
-    }
-    preview.insertBefore(header, heading);
-    elements.forEach(element => copy.append(element));
-    whitespace.filter(item => item.parentNode === preview).forEach(item => item.remove());
-  } else {
-    preview.prepend(header);
-  }
-  header.append(copy, image);
-}
 function connectionInput() {
   return {llm_base_url: $("#llm-base-url").value.trim(), llm_api_key: $("#llm-api-key").value.trim(), llm_model: $("#llm-model").value.trim()};
 }
@@ -315,7 +261,7 @@ $("#photo-file-input").addEventListener("change", event => {
     });
     $("#settings-photo-preview").dataset.version = result.photo_updated_at;
     renderSettingsPhoto(true);
-    refreshWorkspacePhoto();
+    document.dispatchEvent(new Event("photo-updated"));
     notice("证件照已保存到本机数据库。");
   }, null, $("#photo-error"));
 });
@@ -324,13 +270,7 @@ $("#remove-photo-btn").addEventListener("click", async () => {
   action(async () => {
     await api("/api/settings/photo", {}, "DELETE");
     renderSettingsPhoto(false);
-    if ($("#workspace-data")) {
-      const details = JSON.parse($("#workspace-data").textContent);
-      details.photo_available = false;
-      $("#workspace-data").textContent = JSON.stringify(details);
-      updateResumePhoto(details, $("#resume-preview"));
-      document.dispatchEvent(new CustomEvent("photo-updated", {detail: details}));
-    }
+    document.dispatchEvent(new Event("photo-updated"));
     notice("个人证件照已移除；已投递照片快照不受影响。");
   });
 });
@@ -597,16 +537,41 @@ if ($("#workspace-data")) {
   const editable = !frozen && !workspace.archived_at;
   const id = workspace.id;
   const editor = $("#resume-markdown");
+  const photoToggle = $("#show-photo-toggle");
+  const previewPaper = $("#pdf-preview-page");
+  let layoutDensity = workspace.layout_density || "standard";
+  let savedPreviewSelection = "";
+  const pdfPreview = mountResumePreview(
+    `/api/workspaces/${id}/pdf`,
+    () => editable ? {text: editor.value, show_photo: photoToggle.checked, layout_density: layoutDensity} : null,
+    Boolean((frozen ? workspace.snapshot.frozen_markdown : workspace.resume_markdown).trim()),
+  );
+  function updatePreview() {
+    savedPreviewSelection = "";
+    pdfPreview.schedule();
+  }
+  $$(".density-tab").forEach(button => {
+    button.addEventListener("click", () => {
+      if (!editable || button.dataset.density === layoutDensity) return;
+      layoutDensity = button.dataset.density;
+      $$(".density-tab").forEach(tab => {
+        tab.classList.toggle("selected", tab === button);
+        tab.setAttribute("aria-pressed", String(tab === button));
+      });
+      setDirty(true);
+      updateEvalFreshness();
+      updatePreview();
+    });
+  });
+  window.addEventListener("resize", () => {
+    $$(".visual-bullet-input").forEach(syncTextareaRows);
+  });
   let previousResumeMarkdown = null;
   function setResume(markdown) {
     if (markdown.length > 100000) { notice("正文超过 10 万字符，请精简后再插入。", true); return; }
     previousResumeMarkdown = editor.value;
     showUndo();
-    editor.value = markdown;
-    $("#word-count").textContent = `${markdown.length} 字符`;
-    setDirty(true);
-    updateEvalFreshness();
-    updatePreview();
+    setMarkdown(markdown);
   }
   function showUndo() {
     $("#undo-tailor-btn").hidden = previousResumeMarkdown === null;
@@ -618,7 +583,7 @@ if ($("#workspace-data")) {
     const jd = frozen ? workspace.snapshot.context.jd_text : (editable ? $("#jd-text").value : workspace.jd_text);
     const refs = frozen ? workspace.snapshot.context.experience_refs : workspace.refs;
     const selected = !editable ? refs.map(ref => ref.experience_id) : $$('[name=experience_ids]:checked').map(el => Number(el.value));
-    if (input.resume_markdown !== markdown || input.jd_text !== jd ||
+    if (input.resume_markdown !== markdown || input.jd_text !== jd || (input.layout_density || "standard") !== layoutDensity ||
         JSON.stringify([...selected].sort((a, b) => a - b)) !== JSON.stringify([...(input.experience_ids || [])].sort((a, b) => a - b))) return false;
     return (input.source_experiences || []).every(source => {
       const ref = refs.find(item => item.experience_id === source.id);
@@ -630,7 +595,7 @@ if ($("#workspace-data")) {
     const note = $("#eval-freshness");
     const current = reportIsCurrent();
     if (note) {
-      note.textContent = current ? "报告对应当前正文、JD 与引用版本。" : "此报告对应先前版本。正文、JD 或选材已变化，请重新评估。";
+      note.textContent = current ? "报告对应当前正文、JD、引用版本与排版密度。" : "此报告对应先前版本。正文、JD、选材或排版密度已变化，请重新评估。";
       note.className = current ? "form-hint" : "eval-warning";
     }
     const citation = $("#eval-citation-state");
@@ -718,6 +683,7 @@ if ($("#workspace-data")) {
           const group = node("section", "", "trace-group");
           const source = (trace.source_experiences || []).find(exp => exp.id === section.experience_id);
           group.append(node("h4", `${section.section_heading}${source ? ` · v${source.version}` : ""}`));
+          if (section.rationale) group.append(node("p", `优先级 ${section.priority_rank || 1} · ${{core: "核心", supporting: "辅助", brief: "简述"}[section.relevance_tier] || "辅助"}：${section.rationale}`, "form-hint"));
           section.bullets.forEach(bullet => {
             const item = node("article", "", "trace-item");
             item.append(node("p", bullet.bullet_text));
@@ -862,7 +828,7 @@ if ($("#workspace-data")) {
           run.textContent = "正在重写…";
           try {
             const output = await api(`/api/agent/workspaces/${id}/refs/${ref.experience_id}/rewrite`, {
-              jd_text: $("#jd-text").value, user_instruction: input.value.trim(),
+              jd_text: $("#jd-text").value, user_instruction: input.value.trim(), layout_density: layoutDensity,
             });
             workspace.agent_state ||= {};
             workspace.agent_state.section_rewrites ||= {};
@@ -920,12 +886,15 @@ if ($("#workspace-data")) {
       const items = markers.map((marker, markerIndex) => {
         const end = markers[markerIndex + 1]?.index ?? sectionLines.length;
         const body = sectionLines.slice(marker.index + 1, end).map(value);
-        const subtitleIndex = body.findIndex(line => line.trim() && !/^\s*(?:[-*+]\s|\d+[.)]\s)/.test(line));
+        const firstBullet = body.findIndex(line => /^\s*(?:[-*+]\s|\d+[.)]\s)/.test(line));
+        const subtitleIndex = body.findIndex((line, index) => line.trim() && (firstBullet < 0 || index < firstBullet) && !/^\s*(?:[-*+]\s|\d+[.)]\s)/.test(line));
         const subtitle = subtitleIndex >= 0 ? body[subtitleIndex] : "";
-        const rows = body.flatMap((line, index) => {
-          if (!line.trim() || index === subtitleIndex) return [];
+        const rows = [];
+        body.forEach((line, index) => {
+          if (!line.trim() || index === subtitleIndex) return;
           const bullet = line.match(/^(\s*(?:[-*+]\s+|\d+[.)]\s+))(.*)$/);
-          return [{text: bullet ? bullet[2] : line, bullet: Boolean(bullet)}];
+          if (!bullet && /^[ \t]{2,}\S/.test(line) && rows.at(-1)?.bullet) rows.at(-1).text += `\n${line.trimStart()}`;
+          else rows.push({text: bullet ? bullet[2] : line, bullet: Boolean(bullet)});
         });
         return {
           title: marker.title,
@@ -936,13 +905,13 @@ if ($("#workspace-data")) {
       });
       sections.push({
         title,
-        loose: sectionLines.slice(1, looseEnd).map(value).join(""),
+        loose: sectionLines.slice(1, looseEnd).map(value).join("\n"),
         items,
         raw: sectionLines.join(""),
         dirty: false,
       });
     }
-    return {name, contact: contactLines.map(value).join(""), rootRaw: rootLines.join(""),
+    return {name, contact: contactLines.map(value).join("\n"), rootRaw: rootLines.join(""),
       rootHasName: nameIndex >= 0, rootDirty: false, sections};
   }
   function serializeBlocksToMarkdown(blocks) {
@@ -958,16 +927,26 @@ if ($("#workspace-data")) {
       for (const item of section.items) {
         result += `\n### ${item.title.trim() || "新项目"}\n`;
         if (item.subtitle.trim()) result += `${item.subtitle.trimEnd()}\n`;
-        for (const line of item.lines) result += `${line.bullet ? "- " : ""}${line.text}\n`;
+        for (const line of item.lines) result += `${line.bullet ? "- " : ""}${line.bullet ? line.text.replace(/\n/g, "\n  ") : line.text}\n`;
       }
       return `${result.trimEnd()}\n`;
     });
     return `${root}${sections.join("")}`;
   }
   const visualPane = $("#visual-editor-pane");
-  let visualBlocks = parseMarkdownToBlocks(editor.value);
+  let visualBlocks = parseMarkdownToBlocks(editor?.value || "");
   let lastSelectionTarget = editor;
-  let savedPreviewSelection = "";
+  function syncTextareaRows(ta) {
+    const styles = getComputedStyle(ta);
+    const fontSize = parseFloat(styles.fontSize) || 12;
+    const width = ta.clientWidth - (parseFloat(styles.paddingLeft) || 0) - (parseFloat(styles.paddingRight) || 0);
+    const charsPerRow = Math.max(8, (width || 260) / fontSize);
+    const rows = ta.value.split("\n").reduce((total, line) => {
+      const units = [...line].reduce((count, char) => count + (/[^\x00-\xff]/.test(char) ? 1 : 0.58), 0);
+      return total + Math.max(1, Math.ceil(units / charsPerRow));
+    }, 0);
+    ta.rows = Math.max(2, Math.min(10, rows));
+  }
   function textControl(parent, value, placeholder, className = "") {
     const input = document.createElement("input");
     input.type = "text";
@@ -1035,8 +1014,13 @@ if ($("#workspace-data")) {
         subtitle.setAttribute("aria-label", "副标题与时间");
         const lines = node("div", "", "resume-line-list");
         item.lines.forEach((line, lineIndex) => {
-          const row = node("div", "", "resume-line-row");
-          const input = textControl(row, line.text, line.bullet ? "要点内容" : "补充说明", `resume-line-input${line.bullet ? " bullet-line" : ""}`);
+          const row = node("div", "", "resume-line-row visual-bullet-row");
+          const input = document.createElement("textarea");
+          input.value = line.text;
+          input.rows = 2;
+          input.placeholder = line.bullet ? "要点内容" : "补充说明";
+          input.className = `resume-line-input visual-bullet-input${line.bullet ? " bullet-line" : ""}`;
+          row.append(input);
           input.dataset.lineSection = sectionIndex;
           input.dataset.lineItem = itemIndex;
           input.dataset.lineIndex = lineIndex;
@@ -1054,13 +1038,15 @@ if ($("#workspace-data")) {
         addLine.dataset.action = "add-line";
         addLine.dataset.section = sectionIndex;
         addLine.dataset.item = itemIndex;
-        itemCard.append(lines, addLine);
+        itemCard.append(lines);
+        const footer = node("div", "", "visual-item-footer");
         const removeItem = node("button", "删除项目 / 子项", "text-button danger add-line");
         removeItem.type = "button";
         removeItem.dataset.action = "delete-item";
         removeItem.dataset.section = sectionIndex;
         removeItem.dataset.item = itemIndex;
-        itemCard.append(removeItem);
+        footer.append(addLine, removeItem);
+        itemCard.append(footer);
         card.append(itemCard);
       });
       const addItem = node("button", "+ 新增项目 / 子项", "text-button add-line");
@@ -1078,6 +1064,7 @@ if ($("#workspace-data")) {
     addSectionButton.dataset.action = "add-section";
     addSection.append(addSectionButton);
     visualPane.append(addSection);
+    requestAnimationFrame(() => $$(".visual-bullet-input", visualPane).forEach(syncTextareaRows));
   }
   function syncVisualMarkdown() {
     editor.value = serializeBlocksToMarkdown(visualBlocks);
@@ -1108,6 +1095,7 @@ if ($("#workspace-data")) {
     });
     visualPane.addEventListener("input", event => {
       const target = event.target;
+      if (target.matches(".visual-bullet-input")) syncTextareaRows(target);
       if (target.dataset.rootField) {
         visualBlocks[target.dataset.rootField] = target.dataset.rootField === "contact" ? `${target.value}\n` : target.value;
         visualBlocks.rootDirty = true;
@@ -1168,12 +1156,22 @@ if ($("#workspace-data")) {
     });
   }
   function setMarkdown(next) {
+    const previousTarget = lastSelectionTarget?.isConnected ? lastSelectionTarget : null;
+    const keys = previousTarget ? Object.keys(previousTarget.dataset).filter(key => /^(rootField|sectionTitle|sectionLoose|itemTitle|itemSubtitle|itemIndex|lineSection|lineItem|lineIndex)$/.test(key)) : [];
+    const selector = previousTarget === editor ? "#resume-markdown" : keys.map(key => `[data-${key.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)}="${previousTarget.dataset[key]}"]`).join("");
+    const selection = previousTarget ? {start: previousTarget.selectionStart, end: previousTarget.selectionEnd, value: previousTarget.value} : null;
     editor.value = next;
-    if (editable) {
-      visualBlocks = parseMarkdownToBlocks(next);
-      renderVisualEditor();
-    }
     editor.dispatchEvent(new Event("input", {bubbles: true}));
+    const target = selector ? $(selector) : null;
+    if (target && selection) {
+      const selected = selection.value.slice(selection.start, selection.end);
+      const match = selected ? target.value.indexOf(selected, Math.max(0, selection.start - 2)) : -1;
+      const start = match >= 0 ? match : Math.min(selection.start, target.value.length);
+      const end = match >= 0 ? match + selected.length : Math.min(selection.end, target.value.length);
+      target.setSelectionRange(start, end);
+      target.focus({preventScroll: true});
+      lastSelectionTarget = target;
+    }
   }
   function wrapSelection(target) {
     const start = target.selectionStart, end = target.selectionEnd;
@@ -1189,6 +1187,7 @@ if ($("#workspace-data")) {
       target.setSelectionRange(start + 2, end + 2);
     }
     target.dispatchEvent(new Event("input", {bubbles: true}));
+    target.focus({preventScroll: true});
     return true;
   }
   function boldRangeInMarkdown(start, length) {
@@ -1203,14 +1202,13 @@ if ($("#workspace-data")) {
     return true;
   }
   function toggleSelectedBold() {
-    if (lastSelectionTarget && wrapSelection(lastSelectionTarget)) return;
-    const selected = savedPreviewSelection || window.getSelection()?.toString().trim() || "";
+    if (lastSelectionTarget?.isConnected && wrapSelection(lastSelectionTarget)) return;
+    const selected = savedPreviewSelection;
     if (selected.length < 2 || selected.length > 30) { notice("请先选择 2～30 个字的亮点。", true); return; }
     const start = editor.value.indexOf(selected);
     if (!boldRangeInMarkdown(start, selected.length)) notice("选中的文字未在简历源码中找到，请检查是否有重复或格式差异。", true);
     savedPreviewSelection = "";
   }
-  $("#resume-preview").addEventListener("mousedown", () => { lastSelectionTarget = null; });
   function toggleColonPrefixes() {
     const matches = [...editor.value.matchAll(/^(\s*(?:[-*+]\s+|\d+[.)]\s+))(\*\*([^*]{1,12})\*\*|([^:：\n]{1,12}))([:：])/gm)];
     if (!matches.length) { notice("没有找到 12 字以内并以冒号分隔的小标题。", true); return; }
@@ -1269,12 +1267,18 @@ if ($("#workspace-data")) {
       const active = document.activeElement;
       if (active === editor || active?.matches("#visual-editor-pane input,#visual-editor-pane textarea")) lastSelectionTarget = active;
     });
-    $("#resume-preview").addEventListener("mouseup", () => {
-      savedPreviewSelection = window.getSelection()?.toString().trim() || "";
+    previewPaper.addEventListener("mousedown", () => {
+      lastSelectionTarget = null;
+      savedPreviewSelection = "";
     });
-    $("#resume-preview").addEventListener("keyup", () => {
-      savedPreviewSelection = window.getSelection()?.toString().trim() || "";
-    });
+    function rememberPreviewSelection() {
+      const selection = window.getSelection();
+      if (selection && previewPaper.contains(selection.anchorNode) && previewPaper.contains(selection.focusNode)) {
+        savedPreviewSelection = selection.toString().trim();
+      }
+    }
+    previewPaper.addEventListener("mouseup", rememberPreviewSelection);
+    previewPaper.addEventListener("keyup", rememberPreviewSelection);
     document.addEventListener("keydown", event => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "b") {
         if (document.activeElement === editor || document.activeElement?.matches("#visual-editor-pane input,#visual-editor-pane textarea")) {
@@ -1284,41 +1288,18 @@ if ($("#workspace-data")) {
       }
     });
     renderHighlightPills();
-    updateResumePhoto(workspace, $("#resume-preview"));
-    $("#show-photo-toggle").addEventListener("change", event => {
-      workspace.show_photo = event.currentTarget.checked;
-      const data = $("#workspace-data");
-      const serialized = JSON.parse(data.textContent);
-      serialized.show_photo = workspace.show_photo;
-      data.textContent = JSON.stringify(serialized);
-      updateResumePhoto(workspace, $("#resume-preview"));
+    photoToggle.addEventListener("change", () => {
       setDirty(true);
+      updatePreview();
     });
-    document.addEventListener("photo-updated", event => {
-      workspace.photo_available = event.detail.photo_available;
-      workspace.photo_version = event.detail.photo_version;
-      updateResumePhoto(workspace, $("#resume-preview"));
-    });
-  } else {
-    updateResumePhoto(workspace, $("#resume-preview"));
   }
-  let previewTimer;
-  let previewSequence = 0;
-  async function updatePreview() {
-    const sequence = ++previewSequence;
-    try {
-      const html = await api("/api/preview", {text: editor.value});
-      if (sequence !== previewSequence) return;
-      $("#resume-preview").innerHTML = html;
-      if (!editor.value) $("#resume-preview").append(node("p", "输入简历正文后将在此预览。", "preview-placeholder"));
-      updateResumePhoto(workspace, $("#resume-preview"));
-    } catch (err) { notice(err.message, true); }
-  }
+  if (!frozen) document.addEventListener("photo-updated", updatePreview);
   function currentEvaluation() {
     return {
       jd_text: $("#jd-text").value,
       resume_markdown: editor.value,
       experience_ids: $$('[name=experience_ids]:checked').map(el => Number(el.value)),
+      layout_density: layoutDensity,
     };
   }
   if (editable) {
@@ -1333,30 +1314,24 @@ if ($("#workspace-data")) {
           company: $("#company").value, position: $("#position").value,
           jd_text: $("#jd-text").value, resume_markdown: editor.value,
           experience_ids: selected, user_instruction: $("#tailor-instruction").value.trim(),
+          layout_density: layoutDensity,
         });
         previousResumeMarkdown = before;
         setMarkdown(result.tailoring.full_resume_markdown);
-        $("#word-count").textContent = `${editor.value.length} 字符`;
-        setDirty(true);
         workspace.agent_state = result.agent_state;
         showUndo();
         renderAgentEvalPanel();
-        await updatePreview();
         notice("定制简历已生成，核对后保存草稿。");
       } finally {
         button.textContent = "AI 生成 / 微调简历";
         $("#studio").removeAttribute("aria-busy");
       }
     }));
-    $("#undo-tailor-btn").addEventListener("click", async () => {
+    $("#undo-tailor-btn").addEventListener("click", () => {
       if (previousResumeMarkdown === null) return;
       setMarkdown(previousResumeMarkdown);
       previousResumeMarkdown = null;
       showUndo();
-      $("#word-count").textContent = `${editor.value.length} 字符`;
-      setDirty(true);
-      updateEvalFreshness();
-      await updatePreview();
     });
     $("#run-eval-btn").addEventListener("click", () => action(async () => {
       await api(`/api/agent/workspaces/${id}/evaluate`, currentEvaluation());
@@ -1373,7 +1348,8 @@ if ($("#workspace-data")) {
     workspace = await api(`/api/workspaces/${id}`, {
       company: $("#company").value, position: $("#position").value, jd_text: $("#jd-text").value,
       resume_markdown: editor.value,
-      show_photo: $("#show-photo-toggle").checked,
+      show_photo: photoToggle.checked,
+      layout_density: layoutDensity,
       experience_ids: $$('[name=experience_ids]:checked').map(el => Number(el.value)),
       expected_updated_at: workspace.updated_at,
     }, "PUT");
@@ -1384,14 +1360,6 @@ if ($("#workspace-data")) {
   }
   if (editable) {
     $$("#company,#position,#jd-text,[name=experience_ids]", $("#studio")).forEach(el => el.addEventListener("input", () => { setDirty(true); updateEvalFreshness(); }));
-    editor.addEventListener("input", () => {
-      setDirty(true);
-      updateEvalFreshness();
-      clearTimeout(previewTimer);
-      previewSequence++;
-      previewTimer = setTimeout(updatePreview, 250);
-      $("#word-count").textContent = `${editor.value.length} 字符`;
-    });
     $("#save-workspace").addEventListener("click", () => action(async () => { await save(); notice("草稿已保存。"); }));
     $("#submit-workspace").addEventListener("click", async () => {
       const stale = workspace.refs.some(ref => ref.stale);
@@ -1414,12 +1382,7 @@ if ($("#workspace-data")) {
   }
   $("#export-pdf").addEventListener("click", () => action(async () => {
     if (editable) await save();
-    const response = await fetch(`/api/workspaces/${id}/pdf`);
-    if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.detail || "PDF 导出失败。");
-    }
-    const url = URL.createObjectURL(await response.blob());
+    const url = URL.createObjectURL(await pdfPreview.download());
     const link = document.createElement("a");
     link.href = url;
     link.download = `resume-${id}.pdf`;

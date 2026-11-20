@@ -82,7 +82,7 @@ def test_legacy_plaintext_migrates_and_cleans_database_bytes(store, secret_store
     assert len(secret_store.values) == 1
     assert store.workspace(workspace["id"])["snapshot"] == frozen
     with store.db.transaction() as c:
-        assert c.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert c.execute("PRAGMA user_version").fetchone()[0] == 7
         assert c.execute("PRAGMA foreign_key_check").fetchall() == []
 
 

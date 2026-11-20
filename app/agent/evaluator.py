@@ -6,9 +6,21 @@ from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
 from app.agent.schemas import EvalIssue, ResumeEvalReport, SingleExperienceRewriteOutput
+from app.layout import LAYOUT_PRESETS, normalize_density
+from app.rendering import markdown
 
 FACT_ID = re.compile(r"EXP\d+_F\d+", re.IGNORECASE)
 CLICHES = ["赋能", "抓手", "闭环", "组合拳", "底层逻辑", "深度参与", "颗粒度对齐", "生态化", "矩阵"]
+LOW_VALUE_PHRASES = [
+    "体系化学习",
+    "系统学习",
+    "学习了",
+    "理解了",
+    "熟悉了",
+    "结课证书",
+    "口头反馈",
+    "上传下达",
+]
 ENGLISH_STOP = set(
     "a an and are as at be by can for from have in is it of on or our that the this to "
     "we will with you your years year experience skills required preferred job responsibilities "
@@ -81,6 +93,15 @@ def verify_tailoring_guardrails(output, valid_facts) -> list[str]:
     body_bullets = [plain(text) for text in re.findall(r"(?m)^\s*-\s+(.+)$", markdown)]
     if FACT_ID.search(markdown):
         errors.append("简历正文残留事实编号，请移至 source_fact_ids。")
+    if not single:
+        ranks = [section.priority_rank for section in sections]
+        if ranks != sorted(ranks):
+            errors.append("tailored_experiences 必须按 priority_rank 从小到大排列（1 最优先）。")
+        body_headings = re.findall(r"(?m)^###\s+(.+?)\s*$", markdown)
+        section_headings = [section.section_heading for section in sections]
+        positions = [body_headings.index(h) for h in section_headings if h in body_headings]
+        if len(positions) != len(sections) or positions != sorted(positions):
+            errors.append("正文经历顺序须与 tailored_experiences 的优先级顺序一致。")
     for section in sections:
         exp_id = section.experience_id
         if exp_id not in allowed_ids or exp_id in seen:
@@ -178,7 +199,25 @@ def quantitative_tokens(text):
     return found
 
 
-def evaluate_resume(jd_text, resume_markdown, valid_facts, profile, tailoring_output=None):
+def resume_metrics(value):
+    """Count visible content, excluding Markdown syntax and link destinations."""
+    lines = []
+    for token in markdown.parse(value):
+        if token.type == "inline":
+            text = "".join(
+                child.content if child.type not in {"softbreak", "hardbreak"} else "\n"
+                for child in token.children or []
+                if child.type in {"text", "code_inline", "image", "softbreak", "hardbreak"}
+            )
+            lines.extend(line for line in text.splitlines() if line.strip())
+        elif token.type in {"fence", "code_block"}:
+            lines.extend(line for line in token.content.splitlines() if line.strip())
+    return len(re.sub(r"\s", "", "".join(lines))), len(lines)
+
+
+def evaluate_resume(
+    jd_text, resume_markdown, valid_facts, profile, tailoring_output=None, layout_density="standard"
+):
     issues = []
 
     def issue(severity, dimension, message, suggestion):
@@ -263,7 +302,36 @@ def evaluate_resume(jd_text, resume_markdown, valid_facts, profile, tailoring_ou
             "发现可能空泛的表达：" + "、".join(cliches),
             "换成具体行动、方法与结果；矩阵等技术术语请结合上下文判断。",
         )
-    bullets = re.findall(r"(?m)^\s*-\s+(.+)$", resume_markdown)
+    density = normalize_density(layout_density)
+    preset = LAYOUT_PRESETS[density]
+    char_count, line_count = resume_metrics(resume_markdown)
+    if char_count > preset["warning_chars"] or line_count > preset["warning_lines"]:
+        issue(
+            "warning",
+            "表达含金量",
+            f"当前正文偏长（约 {char_count} 字、{line_count} 行），可能超出 A4 单页。",
+            "建议删减低价值描述或切换至「紧凑」排版密度；网页为估算，实际以 PDF 导出为准。"
+            if density != "compact"
+            else "已使用紧凑密度，建议继续删减低价值描述，保留核心成果。",
+        )
+    low_value = [word for word in LOW_VALUE_PHRASES if word in resume_markdown]
+    if low_value:
+        impact -= min(40, 8 * len(low_value))
+        issue(
+            "warning",
+            "表达含金量",
+            "发现学生腔或低价值描述：" + "、".join(low_value),
+            "改写为真实交付物、具体动作与量化结果；删去课程证书、主观反馈和无关杂务。",
+        )
+    bullets = re.findall(r"(?m)^\s*[-*+]\s+(.+)$", resume_markdown)
+    bold_bullets = sum(bool(re.search(r"\*\*[^*\n]+\*\*", bullet)) for bullet in bullets)
+    if bullets and bold_bullets / len(bullets) < 0.3:
+        issue(
+            "info",
+            "表达含金量",
+            f"仅 {bold_bullets}/{len(bullets)} 条要点有加粗锚点，扫读重点不明显。",
+            "使用「句首小标题自动加粗」或智能亮点胶囊，突出核心动作、技术与关键数字，避免整句加粗。",
+        )
     quantified = sum(bool(quantitative_tokens(bullet)) for bullet in bullets)
     if not bullets:
         impact -= 30

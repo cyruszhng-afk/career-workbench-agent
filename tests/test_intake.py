@@ -511,7 +511,7 @@ def test_existing_v2_database_upgrade_adds_tables_without_changing_snapshots(sto
     assert store.experiences()[0]["facts"] == exp["facts"]
     assert not store.get_settings()["has_api_key"]
     with store.db.transaction() as c:
-        assert c.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert c.execute("PRAGMA user_version").fetchone()[0] == 7
         assert c.execute("PRAGMA foreign_key_check").fetchall() == []
 
 

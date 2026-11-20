@@ -209,7 +209,7 @@ def test_legacy_migration_and_read_backfill_do_not_rewrite_history(tmp_path):
         upgraded = dict(c.execute("SELECT * FROM experiences").fetchone())
         assert upgraded.pop("facts_json") == "[]"
         assert upgraded == old_experience
-        assert c.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert c.execute("PRAGMA user_version").fetchone()[0] == 7
         assert c.execute("PRAGMA foreign_key_check").fetchall() == []
     store = Store(db)
     public = store.experiences()[0]
@@ -231,6 +231,7 @@ def test_legacy_migration_and_read_backfill_do_not_rewrite_history(tmp_path):
     after = raw_historical_rows(db)
     for row in after["job_workspaces"]:
         assert row.pop("show_photo") == 1
+        assert row.pop("layout_density") == "standard"
     assert after == before
     # Submitting a legacy draft persists its own v1-derived facts, not the library v2.
     draft = store.workspace(1)

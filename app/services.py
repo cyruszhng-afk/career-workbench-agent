@@ -10,6 +10,7 @@ from app.configuration import Profile, SettingsInput
 from app.credentials import mask_api_key
 from app.database import Database
 from app.errors import UserError
+from app.layout import LAYOUT_PRESETS, normalize_density
 from app.lifecycle import DEFAULT_STAGES, STAGE_COLORS
 
 CATEGORIES = ("实习", "项目", "科研", "比赛")
@@ -495,6 +496,9 @@ class Store:
         workspace["snapshot"] = dict(snapshot) if snapshot else None
         if snapshot:
             workspace["snapshot"]["context"] = json.loads(snapshot["frozen_context_json"])
+            workspace["layout_density"] = normalize_density(
+                workspace["snapshot"]["context"].get("layout_density", "standard")
+            )
             workspace["agent_state"] = deepcopy(
                 workspace["snapshot"]["context"].get("agent_state", {})
             )
@@ -564,6 +568,8 @@ class Store:
     def save_workspace(self, item_id, data):
         required(data["company"], "公司名称")
         required(data["position"], "岗位名称")
+        if "layout_density" in data and data["layout_density"] not in LAYOUT_PRESETS:
+            raise UserError("请选择宽松、标准或紧凑排版密度。", 422)
         with self.db.transaction(write=True) as c:
             old = row_or_404(c, "job_workspaces", item_id)
             old.update(self._tracking(c, item_id))
@@ -600,13 +606,14 @@ class Store:
                 )
             c.execute(
                 """UPDATE job_workspaces SET company=?,position=?,jd_text=?,
-                resume_markdown=?,show_photo=?,updated_at=? WHERE id=?""",
+                resume_markdown=?,show_photo=?,layout_density=?,updated_at=? WHERE id=?""",
                 (
                     data["company"].strip(),
                     data["position"].strip(),
                     data["jd_text"],
                     data["resume_markdown"].replace("\r\n", "\n"),
                     data.get("show_photo", old["show_photo"]),
+                    data.get("layout_density", old["layout_density"]),
                     now(),
                     item_id,
                 ),
@@ -650,6 +657,7 @@ class Store:
             context = {key: workspace[key] for key in ("company", "position", "jd_text")}
             context["agent_state"] = deepcopy(workspace["agent_state"])
             context["show_photo"] = bool(workspace["show_photo"])
+            context["layout_density"] = workspace["layout_density"]
             photo = self._photo(c, workspace)
             if photo:
                 context["frozen_photo"] = {
@@ -677,6 +685,13 @@ class Store:
             )
             return self._detail(c, item_id)
 
+    def draft_export_photo(self, item_id, show_photo):
+        with self.db.transaction() as c:
+            workspace = row_or_404(c, "job_workspaces", item_id)
+            check_editable(workspace, workspace["updated_at"])
+            photo = self._photo(c) if show_photo else None
+            return photo[0] if photo else None
+
     def export_source(self, item_id, *, with_photo=False):
         # Keep the text-only contract for existing callers. Exporters can request
         # the text and photo from one consistent SQLite read transaction.
@@ -694,4 +709,5 @@ class Store:
                 "text": text,
                 "photo_bytes": photo[0] if photo else None,
                 "photo_mime": photo[1] if photo else "",
+                "layout_density": workspace["layout_density"],
             }

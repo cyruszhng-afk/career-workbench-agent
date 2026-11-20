@@ -234,7 +234,7 @@ def test_v4_foreign_key_migration_preserves_original_bytes_and_guards(tmp_path):
     with database.transaction() as c:
         for table, rows in before.items():
             assert [tuple(row) for row in c.execute(f"SELECT * FROM {table}")] == rows
-        assert c.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert c.execute("PRAGMA user_version").fetchone()[0] == 7
         assert c.execute("PRAGMA foreign_key_check").fetchall() == []
     store.archive_experience(exp["id"], True)
     store.delete_experience(exp["id"])
