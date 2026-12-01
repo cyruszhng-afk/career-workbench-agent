@@ -1539,6 +1539,34 @@ textarea.markdown-input {
   line-height: 1.65;
   overflow-wrap: anywhere;
 }
+.strategy-card, .gap-card {
+  min-width: 0;
+  padding: 8px 9px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+#agent-eval-container .strategy-card h3:first-child { margin-top: 0; }
+.gap-matrix { display: grid; gap: 6px; }
+.gap-card { display: grid; justify-items: start; gap: 4px; }
+.gap-card p { margin: 0; }
+.gap-badge, .trace-tier, .topic-badge {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+.gap-badge.matched { background: var(--green-bg); color: var(--green); }
+.gap-badge.expression { background: var(--amber-bg); color: var(--amber); }
+.gap-badge.true-gap { background: #f5efee; color: #76514c; }
+.trace-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.topic-badge { margin-bottom: 5px; overflow-wrap: anywhere; }
+.trace-item .drop-reason { margin: 4px 0 0; }
 .trace-details {
   margin-top: 12px;
   padding-top: 10px;

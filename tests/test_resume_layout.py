@@ -192,7 +192,7 @@ def test_pdf_density_safe_type_and_photo(density):
 
 
 @pytest.mark.parametrize(
-    "n,limits", [(1, (4, 4, 2)), (2, (4, 4, 2)), (3, (3, 3, 2)), (4, (3, 2, 2))]
+    "n,limits", [(1, (4, 4, 2)), (2, (4, 4, 2)), (3, (3, 3, 2)), (4, (3, 2, 1, 0))]
 )
 def test_page_budget_by_selection_and_density(n, limits):
     for density, preset in LAYOUT_PRESETS.items():
@@ -254,7 +254,10 @@ def test_legacy_agent_trace_can_be_loaded_and_reevaluated(client):
     store = client.app.state.store
     exp = experience(store, text="使用 Python 完成数据清洗，处理 2,000 条记录。", title="数据项目")
     legacy = tailoring_output().model_dump(exclude_defaults=True)
-    section = ResumeTailoringOutput.model_validate(legacy).tailored_experiences[0]
+    assert not {"target_persona", "jd_gap_matrix", "dropped_facts"} & set(legacy)
+    parsed = ResumeTailoringOutput.model_validate(legacy)
+    assert parsed.target_persona == "" and parsed.jd_gap_matrix == parsed.dropped_facts == []
+    section = parsed.tailored_experiences[0]
     assert (
         section.relevance_tier == "supporting"
         and section.priority_rank == 1
@@ -262,6 +265,9 @@ def test_legacy_agent_trace_can_be_loaded_and_reevaluated(client):
     )
     workspace = save_draft(store, store.create_workspace("公司", "岗位", "Python"), [exp["id"]])
     _, selected = store.workspace_agent_context(workspace["id"], [exp["id"]])
+    for source in selected:
+        for fact in source["facts"]:
+            fact.pop("topic")
     store.save_workspace_agent_state(
         workspace["id"],
         {"tailoring_trace": {**legacy, "source_experiences": selected, "jd_text": "Python"}},
@@ -276,6 +282,7 @@ def test_legacy_agent_trace_can_be_loaded_and_reevaluated(client):
         },
     )
     assert response.status_code == 200
+    assert response.json()["citation_check_passed"]
     assert (
         store.workspace(workspace["id"])["agent_state"]["eval_input"]["layout_density"] == "compact"
     )

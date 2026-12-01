@@ -56,8 +56,12 @@ def page_budget(experience_count, layout_density="standard"):
         limits = {"core": 3, "supporting": 3, "brief": 2}
         allocation = "core 最多 3 条，supporting 最多 2～3 条，brief 最多 1～2 条。"
     else:
-        limits = {"core": 3, "supporting": 2, "brief": 2}
-        allocation = "core 最多 3 条，supporting 最多 2 条，brief 最多 1～2 条。"
+        limits = {"core": 3, "supporting": 2, "brief": 1, "omit": 0}
+        allocation = (
+            "勾选至少 4 段且存在明显弱相关经历时，优先纵切：弱相关设为 brief，只保留 1 条"
+            "最有说服力的交付物，或设为 omit 直接略去。把篇幅留给 core 的具体实现和量化成果；"
+            "不要为了保留全部经历而把核心项目压成摘要。"
+        )
     return {
         "layout_density": density,
         "experience_count": experience_count,

@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.agent.context_pipeline import (
     convert_intake_to_llm,
     convert_tailoring_to_llm,
+    tailoring_source,
     transform_intake_context,
     transform_tailoring_context,
 )
@@ -345,7 +346,7 @@ def create_app(db_path: str | Path | None = None):
             result = result.model_copy(update={"is_sufficient": True, "follow_up_questions": []})
         return result
 
-    def tailoring_context(workspace, selected, data):
+    def tailoring_context(workspace, selected, data, *, target_persona=""):
         return transform_tailoring_context(
             company=getattr(data, "company", workspace["company"]),
             position=getattr(data, "position", workspace["position"]),
@@ -355,6 +356,7 @@ def create_app(db_path: str | Path | None = None):
             selected_experiences=selected,
             user_settings=store.get_settings(),
             layout_density=data.layout_density,
+            target_persona=target_persona,
         )
 
     def run_writing_skill(ctx, skill):
@@ -393,6 +395,7 @@ def create_app(db_path: str | Path | None = None):
             **output.model_dump(),
             "source_experiences": ctx.selected_experiences,
             "jd_text": ctx.jd_text,
+            "position": ctx.position,
         }
         state = store.save_workspace_agent_state(
             item_id,
@@ -415,7 +418,11 @@ def create_app(db_path: str | Path | None = None):
             data.jd_text = workspace["jd_text"]
         if "layout_density" not in data.model_fields_set:
             data.layout_density = workspace["layout_density"]
-        ctx = tailoring_context(workspace, [ref["experience"]], data)
+        trace = workspace["agent_state"].get("tailoring_trace", {})
+        persona = ""
+        if trace.get("jd_text") == data.jd_text and trace.get("position") == workspace["position"]:
+            persona = trace.get("target_persona") or ""
+        ctx = tailoring_context(workspace, [ref["experience"]], data, target_persona=persona)
         output = run_writing_skill(ctx, SingleExperienceRewriteSkill())
         store.save_workspace_agent_state(
             item_id,
@@ -438,13 +445,16 @@ def create_app(db_path: str | Path | None = None):
         ctx = tailoring_context(workspace, selected, data)
         trace = workspace["agent_state"].get("tailoring_trace", {})
         output = None
+        previous_sources = [
+            tailoring_source(source) for source in (trace.get("source_experiences") or [])
+        ]
         if (
             trace.get("full_resume_markdown") == data.resume_markdown
-            and trace.get("source_experiences") == ctx.selected_experiences
+            and previous_sources == ctx.selected_experiences
             and trace.get("jd_text") == ctx.jd_text
         ):
             output = ResumeTailoringOutput.model_validate(
-                {key: trace[key] for key in ResumeTailoringOutput.model_fields}
+                {key: trace[key] for key in ResumeTailoringOutput.model_fields if key in trace}
             )
         report = evaluate_resume(
             ctx.jd_text,

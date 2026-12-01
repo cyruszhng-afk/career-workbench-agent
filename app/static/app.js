@@ -608,7 +608,7 @@ if ($("#workspace-data")) {
   }
   function renderAgentEvalPanel() {
     const container = $("#agent-eval-container");
-    const traceWasOpen = $(".trace-details", container)?.open || false;
+    const openDetails = new Set($$(".trace-details[open]", container).map(details => details.id));
     container.replaceChildren();
     const state = workspace.agent_state || {};
     const trace = state.tailoring_trace;
@@ -637,6 +637,9 @@ if ($("#workspace-data")) {
       container.append(citation);
       updateEvalFreshness();
       container.append(node("p", "规则评分仅供检查：关键词覆盖与数字出处不能证明语义真实。", "form-hint"));
+    }
+    if (trace) renderTailoringTrace(container, trace, openDetails);
+    if (report) {
       if (report.hit_keywords?.length) {
         container.append(node("h3", "已覆盖关键词"));
         const tags = node("div", "", "eval-tags");
@@ -662,46 +665,112 @@ if ($("#workspace-data")) {
         container.append(issues);
       }
     }
-    if (trace) {
-      container.append(node("h3", "最近一次定制策略"), node("p", trace.strategy_summary, "strategy-summary"));
-      if (trace.skill_gaps?.length) {
-        const gaps = node("div", "", "eval-issues");
-        trace.skill_gaps.forEach(gap => {
-          const item = node("div", "", "eval-issue");
-          item.append(node("strong", `${gap.missing_skill} · ${gap.jd_requirement}`), node("p", gap.transferable_hint));
-          gaps.append(item);
-        });
-        container.append(node("h3", "能力差距"), gaps);
+  }
+
+  function renderTailoringTrace(container, trace, openDetails) {
+    const strategy = node("div", "", "strategy-card");
+    if (trace.target_persona) {
+      strategy.append(node("h3", "目标人设主线"), node("strong", trace.target_persona));
+    }
+    strategy.append(node("h3", "最近一次定制策略"), node("p", trace.strategy_summary, "strategy-summary"));
+    container.append(strategy);
+
+    const sources = new Map((trace.source_experiences || []).map(exp => [exp.id, exp]));
+    const sourceFacts = new Map([...sources.values()].flatMap(exp => (exp.facts || []).map(fact => [fact.fact_id, fact])));
+    function factChips(ids, showText = false) {
+      const list = node("div", "", "trace-facts");
+      for (const id of ids) {
+        const fact = sourceFacts.get(id);
+        const badge = node("span", "[" + id + "]", "fact-id");
+        list.append(badge);
+        if (fact) {
+          const label = fact.topic || fact.section || "通用";
+          badge.title = label + "：" + fact.text;
+          if (showText) list.append(node("span", fact.text, "trace-source"));
+        }
       }
-      if (trace.tailored_experiences?.length) {
-        const details = document.createElement("details");
-        details.className = "trace-details";
-        details.open = traceWasOpen;
-        details.append(node("summary", "查看逐句事实溯源（生成时版本）"));
-        const sourceFacts = new Map((trace.source_experiences || []).flatMap(exp => (exp.facts || []).map(f => [f.fact_id, f])));
-        trace.tailored_experiences.forEach(section => {
-          const group = node("section", "", "trace-group");
-          const source = (trace.source_experiences || []).find(exp => exp.id === section.experience_id);
-          group.append(node("h4", `${section.section_heading}${source ? ` · v${source.version}` : ""}`));
-          if (section.rationale) group.append(node("p", `优先级 ${section.priority_rank || 1} · ${{core: "核心", supporting: "辅助", brief: "简述"}[section.relevance_tier] || "辅助"}：${section.rationale}`, "form-hint"));
-          section.bullets.forEach(bullet => {
-            const item = node("article", "", "trace-item");
-            item.append(node("p", bullet.bullet_text));
-            const facts = node("div", "", "trace-facts");
-            bullet.source_fact_ids.forEach(factId => {
-              const fact = sourceFacts.get(factId);
-              const badge = node("span", factId, "fact-id");
-              if (fact) badge.title = `${fact.section}：${fact.text}`;
-              facts.append(badge);
-              if (fact) facts.append(node("span", `${fact.section}：${fact.text}`, "trace-source"));
-            });
-            item.append(facts);
-            group.append(item);
-          });
-          details.append(group);
-        });
-        container.append(details);
+      return list;
+    }
+    function traceDetails(id, title) {
+      const details = document.createElement("details");
+      details.id = id;
+      details.className = "trace-details";
+      details.open = openDetails.has(id);
+      details.append(node("summary", title));
+      return details;
+    }
+    const gapStatuses = [
+      ["matched", "已匹配", "matched"],
+      ["expression_gap", "表达缺口 · 改简历可补救", "expression"],
+      ["true_gap", "真实缺口 · 建议面试兜底", "true-gap"],
+    ];
+    if (trace.jd_gap_matrix?.length) {
+      const matrix = node("div", "", "gap-matrix");
+      for (const [status, label, tone] of gapStatuses) {
+        for (const gap of trace.jd_gap_matrix.filter(item => item.status === status)) {
+          const card = node("article", "", "gap-card");
+          card.append(node("span", label, "gap-badge " + tone), node("strong", gap.requirement));
+          if (gap.evidence_fact_ids?.length) card.append(factChips(gap.evidence_fact_ids));
+          if (status === "true_gap") card.append(node("p", "当前资料无证据支持，勿编造进简历。", "form-hint"));
+          if (gap.action_hint) card.append(node("p", gap.action_hint));
+          matrix.append(card);
+        }
       }
+      container.append(node("h3", "JD 缺口诊断"), matrix);
+    } else if (trace.skill_gaps?.length) {
+      const gaps = node("div", "", "eval-issues");
+      for (const gap of trace.skill_gaps) {
+        const item = node("div", "", "eval-issue");
+        item.append(node("strong", gap.missing_skill + " · " + gap.jd_requirement), node("p", gap.transferable_hint));
+        gaps.append(item);
+      }
+      container.append(node("h3", "能力差距"), gaps);
+    }
+
+    const sections = trace.tailored_experiences || [];
+    const dropped = trace.dropped_facts || [];
+    const omitted = sections.filter(section => section.relevance_tier === "omit");
+    if (dropped.length || omitted.length) {
+      const details = traceDetails("dropped-facts-details", "查看已主动舍弃的无关事实（" + dropped.length + " 条）");
+      for (const item of dropped) {
+        const row = node("article", "", "trace-item");
+        row.append(factChips([item.fact_id], true), node("p", item.reason, "drop-reason"));
+        details.append(row);
+      }
+      if (omitted.length) {
+        details.append(node("h3", "已略去的经历"));
+        for (const section of omitted) {
+          const row = node("article", "", "trace-item");
+          row.append(node("p", section.experience_title));
+          if (section.rationale) row.append(node("p", section.rationale, "form-hint"));
+          details.append(row);
+        }
+      }
+      container.append(details);
+    }
+    if (sections.length) {
+      const details = traceDetails("bullet-trace-details", "查看逐句事实溯源（生成时版本）");
+      const tierLabels = {core: "核心", supporting: "辅助", brief: "精简", omit: "已略去"};
+      for (const section of sections) {
+        const group = node("section", "", "trace-group");
+        const source = sources.get(section.experience_id);
+        const heading = node("div", "", "trace-heading");
+        heading.append(
+          node("h4", section.section_heading + (source ? " · v" + source.version : "")),
+          node("span", tierLabels[section.relevance_tier] || "辅助", "trace-tier"),
+        );
+        group.append(heading);
+        if (section.rationale) group.append(node("p", "优先级 " + (section.priority_rank || 1) + " · " + section.rationale, "form-hint"));
+        for (const bullet of section.bullets || []) {
+          const item = node("article", "", "trace-item");
+          item.append(node("p", bullet.bullet_text));
+          if (bullet.topic) item.append(node("span", bullet.topic, "topic-badge"));
+          item.append(factChips(bullet.source_fact_ids || [], true));
+          group.append(item);
+        }
+        details.append(group);
+      }
+      container.append(details);
     }
   }
   async function copyText(text) {

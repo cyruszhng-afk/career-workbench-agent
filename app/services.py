@@ -14,6 +14,8 @@ from app.layout import LAYOUT_PRESETS, normalize_density
 from app.lifecycle import DEFAULT_STAGES, STAGE_COLORS
 
 CATEGORIES = ("实习", "项目", "科研", "比赛")
+STAR_SECTIONS = {"背景", "任务", "行动", "结果"}
+FACT_LIST_PREFIX = re.compile(r"^(?:[-*+]\s+|\d+[.)]\s+)")
 EXPERIENCE_FIELDS = (
     "id",
     "title",
@@ -33,27 +35,45 @@ def extract_atomic_facts(experience_id: int, content_markdown: str) -> list[dict
     Preserve inline Markdown so no substantive source text is silently removed.
     """
     facts = []
-    section = "核心事实"
+    section = "通用"
+    subtopic = ""
     for raw_line in content_markdown.splitlines():
         line = raw_line.strip()
         if not line or re.fullmatch(r"(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,}", line):
             continue
-        heading = re.fullmatch(r"#{1,6}(?!#)\s*(.*?)\s*", line)
+        heading = re.fullmatch(r"(#{1,6})(?!#)\s*(.*?)\s*", line)
         if heading:
-            title = re.sub(r"\s+#+$", "", heading[1]).strip()
+            title = re.sub(r"\s+#+$", "", heading[2]).strip()
             if title:
-                section = title
+                if heading[1] == "###" and title not in STAR_SECTIONS:
+                    subtopic = title
+                elif title in STAR_SECTIONS or len(heading[1]) <= 2 or not subtopic:
+                    section, subtopic = title, ""
             continue
-        text = re.sub(r"^(?:[-*+]\s+|\d+[.)]\s+)", "", raw_line.lstrip()).strip()
+        source_line = raw_line.lstrip()
+        prefix = FACT_LIST_PREFIX.match(source_line)
+        text = source_line[prefix.end() :].strip() if prefix else line
         if text:
+            topic = ""
+            if prefix:
+                label = re.match(r"^([^：:]+)[：:]", text)
+                if label:
+                    candidate = label[1].strip().strip("*").strip()
+                    if 2 <= len(candidate) <= 18:
+                        topic = candidate
             facts.append(
                 {
                     "fact_id": f"EXP{experience_id}_F{len(facts) + 1:02d}",
                     "section": section,
+                    "topic": topic or subtopic or section,
                     "text": text,
                 }
             )
     return facts
+
+
+def fact_with_topic(fact):
+    return {**fact, "topic": fact.get("topic") or fact.get("section") or "通用"}
 
 
 def experience_with_facts(experience):
@@ -72,7 +92,7 @@ def experience_with_facts(experience):
             facts = None
     if not isinstance(facts, list) or not facts:
         facts = extract_atomic_facts(result["id"], result["content_markdown"])
-    result["facts"] = facts
+    result["facts"] = [fact_with_topic(fact) for fact in facts]
     result.setdefault("materials", [])
     return result
 
