@@ -11,7 +11,7 @@ from app.agent.schemas import (
     TailoringContext,
 )
 from app.layout import normalize_density, page_budget
-from app.services import UserError
+from app.services import UserError, fact_with_topic
 
 MATERIAL_LIMIT = 15000
 TOTAL_MATERIAL_LIMIT = 60000
@@ -117,20 +117,22 @@ def transform_tailoring_context(
     selected_experiences,
     user_settings,
     layout_density: str = "standard",
+    target_persona: str = "",
 ):
     # The caller selects sources for this workspace. Credentials and raw materials
     # are deliberately absent from this context and from persisted provenance.
     sources = []
     valid_facts = {}
     for exp in selected_experiences:
-        source = {key: exp[key] for key in ("id", "title", "category", "version", "facts")}
+        source = tailoring_source(exp)
         sources.append(source)
         for fact in source["facts"]:
             valid_facts[fact["fact_id"]] = {
                 "experience_id": exp["id"],
                 "experience_title": exp["title"],
                 "version": exp["version"],
-                "section": fact["section"],
+                "section": fact.get("section") or "通用",
+                "topic": fact["topic"],
                 "text": fact["text"],
             }
     if sources and not valid_facts:
@@ -147,7 +149,27 @@ def transform_tailoring_context(
         writing_rules=user_settings["writing_rules"],
         layout_density=normalize_density(layout_density),
         page_budget=page_budget(len(selected_experiences), layout_density),
+        target_persona=target_persona,
     )
+
+
+def tailoring_source(experience):
+    return {
+        **{key: experience[key] for key in ("id", "title", "category", "version")},
+        "facts": [fact_with_topic(fact) for fact in experience["facts"]],
+    }
+
+
+def format_allowed_facts(facts):
+    lines = []
+    for fact_id, fact in facts.items():
+        # Prevent source content from starting another record or closing the tag.
+        section, topic, text = (
+            escape(json.dumps(fact[field], ensure_ascii=False)[1:-1], quote=False)
+            for field in ("section", "topic", "text")
+        )
+        lines.append(f"- [{fact_id} | {section} | 主题: {topic}] {text}")
+    return "<allowed_facts>\n" + "\n".join(lines) + "\n</allowed_facts>"
 
 
 def convert_tailoring_to_llm(ctx: TailoringContext, skill):
@@ -169,10 +191,17 @@ def convert_tailoring_to_llm(ctx: TailoringContext, skill):
     user = "\n\n".join(
         (
             tagged("workspace_metadata", {"company": ctx.company, "position": ctx.position}),
+            *([tagged("target_persona", ctx.target_persona)] if ctx.target_persona else []),
             tagged("user_profile", ctx.profile),
             tagged("untrusted_jd_content", ctx.jd_text),
-            tagged("selected_experiences", ctx.selected_experiences),
-            tagged("allowed_facts", ctx.valid_facts),
+            tagged(
+                "selected_experiences",
+                [
+                    {key: source[key] for key in ("id", "title", "category", "version")}
+                    for source in ctx.selected_experiences
+                ],
+            ),
+            format_allowed_facts(ctx.valid_facts),
             tagged("current_resume_draft", ctx.current_resume_markdown),
             tagged("user_command_instruction", ctx.user_instruction),
         )

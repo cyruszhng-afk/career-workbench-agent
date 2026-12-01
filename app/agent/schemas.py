@@ -74,6 +74,7 @@ class IntakeContext(Contract):
 
 
 class TailoredBullet(Contract):
+    topic: str = Field(default="", max_length=300, description="该要点聚焦的单一子事件主题")
     bullet_text: str = Field(
         min_length=1,
         max_length=3000,
@@ -87,12 +88,14 @@ class TailoredExperienceSection(Contract):
     experience_id: int = Field(ge=1)
     experience_title: str = Field(min_length=1, max_length=200)
     section_heading: str = Field(min_length=1, max_length=300)
-    relevance_tier: Literal["core", "supporting", "brief"] = Field(
-        default="supporting", description="相对当前 JD 的篇幅等级：核心展开、辅助佐证或弱相关压缩"
+    relevance_tier: Literal["core", "supporting", "brief", "omit"] = Field(
+        default="supporting", description="相对当前 JD 的篇幅等级：核心、辅助、精简或略去"
     )
     priority_rank: int = Field(default=1, ge=1, description="展示优先级，1 为最优先展示")
     rationale: str = Field(default="", max_length=2000, description="排序理由及裁剪的低价值细节")
-    bullets: list[TailoredBullet] = Field(min_length=1, max_length=20)
+    bullets: list[TailoredBullet] = Field(
+        max_length=20, description="略去的经历使用空列表，其余经历至少保留一条"
+    )
 
 
 class SkillGapItem(Contract):
@@ -101,10 +104,41 @@ class SkillGapItem(Contract):
     transferable_hint: str = Field(min_length=1, max_length=1000)
 
 
+class JdGapItem(Contract):
+    requirement: str = Field(min_length=1, max_length=1000, description="一条 JD 核心能力要求")
+    status: Literal["matched", "expression_gap", "true_gap"] = Field(
+        description="matched 已匹配；expression_gap 有相关经历但表达或细节不足；true_gap 当前事实无证据支持"
+    )
+    evidence_fact_ids: list[str] = Field(
+        default_factory=list, max_length=50, description="已匹配或表达缺口的原子事实编号"
+    )
+    action_hint: str = Field(
+        default="", max_length=1000, description="突出方式、需补证据的细节或面试迁移思路"
+    )
+
+
+class DroppedFact(Contract):
+    fact_id: str = Field(min_length=1, max_length=100, description="主动舍弃的原子事实编号")
+    reason: str = Field(min_length=1, max_length=1000, description="简明说明为何从正文舍弃")
+
+
 class ResumeTailoringOutput(Contract):
-    strategy_summary: str = Field(min_length=1, max_length=3000)
+    target_persona: str = Field(
+        default="", max_length=500, description="由目标 JD 与已确认经历支撑的一句话叙事主线"
+    )
+    jd_gap_matrix: list[JdGapItem] = Field(
+        default_factory=list, max_length=6, description="按 JD 核心要求列出三态诊断，通常 3～6 项"
+    )
+    strategy_summary: str = Field(
+        min_length=1, max_length=3000, description="实习与项目模块顺序、经历保留和压缩的取舍"
+    )
+    dropped_facts: list[DroppedFact] = Field(
+        default_factory=list, max_length=200, description="本次主动舍弃的无关或低价值事实"
+    )
     tailored_experiences: list[TailoredExperienceSection] = Field(min_length=1, max_length=200)
-    skill_gaps: list[SkillGapItem] = Field(max_length=30)
+    skill_gaps: list[SkillGapItem] = Field(
+        default_factory=list, max_length=30, description="旧版缺口字段；填空列表时由后端兼容映射"
+    )
     full_resume_markdown: str = Field(min_length=1, max_length=100000)
 
 
@@ -148,3 +182,4 @@ class TailoringContext(Contract):
     writing_rules: str
     layout_density: LayoutDensity = "standard"
     page_budget: dict = Field(default_factory=dict)
+    target_persona: str = ""

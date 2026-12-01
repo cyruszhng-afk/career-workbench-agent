@@ -10,6 +10,34 @@ from app.layout import LAYOUT_PRESETS, normalize_density
 from app.rendering import markdown
 
 FACT_ID = re.compile(r"EXP\d+_F\d+", re.IGNORECASE)
+BOLD_SPAN = re.compile(r"(?<![\\*])(?:\*\*|\*[ \t]+\*)(?!\*)([^*\r\n]+?)\*\*(?!\*)")
+INLINE_CODE = re.compile(r"(?<!\x60)(\x60+)(?!\x60).*?(?<!\x60)\1(?!\x60)")
+ADMIN_WORDS = ("例会", "会议纪要", "上传下达", "配合领导")
+TECH_WORK_WORDS = ("排查", "幂等", "接口", "代码", "开发", "数据库", "表格配置", "算法", "模型")
+HARD_JOIN = re.compile(r"[；;。]\s*(?:同时|此外|并且)")
+TECH_DETAILS = (
+    "Python",
+    "FastAPI",
+    "SQL",
+    "SQLite",
+    "PostgreSQL",
+    "RAG",
+    "LLM",
+    "SVR",
+    "SFDGM-SVR",
+    "LSTM",
+    "PR-AUC",
+    "ROC-AUC",
+    "Optuna",
+    "pandas",
+    "PyTorch",
+    "飞书多维表格",
+    "幂等",
+    "知识域",
+    "只读工具",
+    "逻辑回归",
+    "类别加权",
+)
 CLICHES = ["赋能", "抓手", "闭环", "组合拳", "底层逻辑", "深度参与", "颗粒度对齐", "生态化", "矩阵"]
 LOW_VALUE_PHRASES = [
     "体系化学习",
@@ -83,25 +111,137 @@ def plain(value):
     return re.sub(r"[*_`\s]", "", value)
 
 
+def sanitize_markdown_formatting(text: str) -> str:
+    """Repair malformed same-line bold markers, preserving literal code."""
+    code_lines = {
+        line
+        for token in markdown.parse(text)
+        if token.type in {"fence", "code_block"} and token.map
+        for line in range(*token.map)
+    }
+
+    def repair(match):
+        content = match[1].strip()
+        return f"**{content}**" if content else match[0]
+
+    lines = text.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        if index in code_lines:
+            continue
+        start = 0
+        parts = []
+        for code in INLINE_CODE.finditer(line):
+            parts.extend((BOLD_SPAN.sub(repair, line[start : code.start()]), code[0]))
+            start = code.end()
+        parts.append(BOLD_SPAN.sub(repair, line[start:]))
+        lines[index] = "".join(parts)
+    return "".join(lines)
+
+
+def resume_structure(text):
+    """Read actual Markdown list items and their containing experience headings."""
+    headings, bullets, pending = [], [], []
+    section = None
+    experience_heading = False
+    for token in markdown.parse(text):
+        if token.type == "heading_open" and token.level == 0 and token.tag in {"h1", "h2", "h3"}:
+            section = None
+            experience_heading = token.tag == "h3"
+        elif token.type == "heading_close":
+            experience_heading = False
+        elif token.type == "list_item_open":
+            pending.append([])
+        elif token.type == "list_item_close":
+            parts = pending.pop()
+            if parts:
+                bullets.append((section, "\n".join(parts)))
+        elif token.type == "inline":
+            if pending:
+                pending[-1].append(token.content)
+            elif experience_heading:
+                section = token.content.strip()
+                headings.append(section)
+    return headings, bullets
+
+
+def mixed_admin_and_technical(text):
+    value = plain(text)
+    return any(word in value for word in ADMIN_WORDS) and any(
+        word in value for word in TECH_WORK_WORDS
+    )
+
+
+def hard_topic_join(text, sources):
+    topics = {fact.get("topic") or fact.get("section") or "通用" for fact in sources}
+    return len(topics) > 1 and bool(HARD_JOIN.search(plain(text)))
+
+
+def check_selection(output, headings, valid_facts):
+    errors = []
+    sections = output.tailored_experiences
+    retained = [section for section in sections if section.relevance_tier != "omit"]
+    retained_headings = [section.section_heading for section in retained]
+    ranks = [section.priority_rank for section in sections]
+    if ranks != sorted(ranks):
+        errors.append("tailored_experiences 必须按 priority_rank 从小到大排列（1 最优先）。")
+    positions = [headings.index(title) for title in retained_headings if title in headings]
+    if (
+        not retained
+        or len(positions) != len(retained)
+        or positions != sorted(set(positions))
+        or any(headings.count(title) != 1 for title in retained_headings)
+    ):
+        errors.append("正文至少保留一段经历；正文经历顺序和标题须与未略去的经历一致。")
+    normalized_headings = {plain(heading) for heading in headings}
+    for section in sections:
+        if section.relevance_tier != "omit":
+            continue
+        titles = {section.section_heading}
+        if section.experience_title not in retained_headings:
+            titles.add(section.experience_title)
+        if section.bullets or any(plain(title) in normalized_headings for title in titles):
+            errors.append(f"已略去的经历 {section.experience_id} 必须无要点，且不能出现在正文。")
+
+    used = {
+        fact_id
+        for section in retained
+        for bullet in section.bullets
+        for fact_id in bullet.source_fact_ids
+    }
+    omitted_facts = set()
+    for item in output.dropped_facts:
+        if item.fact_id not in valid_facts:
+            errors.append(f"dropped_facts 引用了不存在的事实编号：{item.fact_id}。")
+        if item.fact_id in used or item.fact_id in omitted_facts:
+            errors.append(f"dropped_facts 不得重复或同时被正文引用：{item.fact_id}。")
+        omitted_facts.add(item.fact_id)
+    for item in output.jd_gap_matrix:
+        if any(fact_id not in valid_facts for fact_id in item.evidence_fact_ids):
+            errors.append("jd_gap_matrix 引用了不存在的事实编号。")
+        if item.status == "true_gap" and item.evidence_fact_ids:
+            errors.append("真实缺口没有已确认的匹配证据，evidence_fact_ids 必须为空。")
+        if item.status != "true_gap" and not item.evidence_fact_ids:
+            errors.append("已匹配和表达缺口都须引用已确认的事实。")
+    return errors
+
+
 def verify_tailoring_guardrails(output, valid_facts) -> list[str]:
     errors = []
     single = isinstance(output, SingleExperienceRewriteOutput)
     sections = [output] if single else output.tailored_experiences
     allowed_ids = {fact["experience_id"] for fact in valid_facts.values()}
     seen = set()
-    markdown = output.markdown_block if single else output.full_resume_markdown
-    body_bullets = [plain(text) for text in re.findall(r"(?m)^\s*-\s+(.+)$", markdown)]
-    if FACT_ID.search(markdown):
+    body = output.markdown_block if single else output.full_resume_markdown
+    headings, body_bullets = resume_structure(body)
+    body_by_heading = {}
+    for heading, text in body_bullets:
+        body_by_heading.setdefault(heading, set()).add(plain(text))
+    if FACT_ID.search(body):
         errors.append("简历正文残留事实编号，请移至 source_fact_ids。")
     if not single:
-        ranks = [section.priority_rank for section in sections]
-        if ranks != sorted(ranks):
-            errors.append("tailored_experiences 必须按 priority_rank 从小到大排列（1 最优先）。")
-        body_headings = re.findall(r"(?m)^###\s+(.+?)\s*$", markdown)
-        section_headings = [section.section_heading for section in sections]
-        positions = [body_headings.index(h) for h in section_headings if h in body_headings]
-        if len(positions) != len(sections) or positions != sorted(positions):
-            errors.append("正文经历顺序须与 tailored_experiences 的优先级顺序一致。")
+        errors.extend(check_selection(output, headings, valid_facts))
+    if any(mixed_admin_and_technical(text) for _, text in body_bullets):
+        errors.append("正文存在缝合要点：请拆开行政协调与技术开发或排障，舍弃无关事项。")
     for section in sections:
         exp_id = section.experience_id
         if exp_id not in allowed_ids or exp_id in seen:
@@ -112,7 +252,16 @@ def verify_tailoring_guardrails(output, valid_facts) -> list[str]:
         }
         if section.experience_title not in titles:
             errors.append(f"经历 {exp_id} 的标题与事实来源不符。")
+        if not single and section.relevance_tier == "omit":
+            continue
+        if not section.bullets:
+            errors.append(f"保留的经历 {exp_id} 至少需要一条要点。")
+        heading = section.experience_title if single else section.section_heading
+        visible = body_by_heading.get(heading, set())
+        if visible - {plain(bullet.bullet_text) for bullet in section.bullets}:
+            errors.append(f"经历 {exp_id} 的正文含有未建立引用的要点。")
         for index, bullet in enumerate(section.bullets, 1):
+            sources = []
             if not bullet.source_fact_ids:
                 errors.append(f"经历 {exp_id} 要点 {index} 缺少 source_fact_ids。")
             for fact_id in bullet.source_fact_ids:
@@ -121,20 +270,26 @@ def verify_tailoring_guardrails(output, valid_facts) -> list[str]:
                     errors.append(f"经历 {exp_id} 要点 {index} 引用了不存在的事实编号。")
                 elif fact["experience_id"] != exp_id:
                     errors.append(f"经历 {exp_id} 要点 {index} 引用了其他经历的事实。")
+                else:
+                    sources.append(fact)
             if FACT_ID.search(bullet.bullet_text):
                 errors.append(f"经历 {exp_id} 要点 {index} 残留事实编号。")
-            # Prevent a model from returning a valid trace for an unrelated body.
-            if plain(bullet.bullet_text) not in body_bullets:
-                errors.append(f"经历 {exp_id} 要点 {index} 未出现在正文中。")
+            if mixed_admin_and_technical(bullet.bullet_text) or hard_topic_join(
+                bullet.bullet_text, sources
+            ):
+                errors.append(
+                    f"经历 {exp_id} 要点 {index} 疑似缝合不同主题，请拆分或只保留一个事件。"
+                )
+            if plain(bullet.bullet_text) not in visible:
+                errors.append(f"经历 {exp_id} 要点 {index} 未出现在正文对应的经历下。")
     if single:
-        headings = re.findall(r"^#{1,6}\s+(.+)$", markdown, re.MULTILINE)
-        if headings != [output.experience_title] or not markdown.startswith("### "):
+        all_headings = re.findall(r"^#{1,6}\s+(.+)$", body, re.MULTILINE)
+        if all_headings != [output.experience_title] or not body.startswith("### "):
             errors.append("单段正文必须且只能包含 ### 原始经历标题 和无序列表。")
-        if len(re.findall(r"^\s*-\s+", markdown, re.MULTILINE)) != len(output.bullets):
+        if len(body_bullets) != len(output.bullets):
             errors.append("单段正文的列表数量须与 bullets 一致。")
         if any(
-            line.strip() and not re.match(r"^(?:### |\s*-\s+)", line)
-            for line in markdown.splitlines()
+            line.strip() and not re.match(r"^(?:### |\s*-\s+)", line) for line in body.splitlines()
         ):
             errors.append("单段正文不能夹带未建立引用的额外段落。")
     return list(dict.fromkeys(errors))[:30]
@@ -310,7 +465,7 @@ def evaluate_resume(
             "warning",
             "表达含金量",
             f"当前正文偏长（约 {char_count} 字、{line_count} 行），可能超出 A4 单页。",
-            "建议删减低价值描述或切换至「紧凑」排版密度；网页为估算，实际以 PDF 导出为准。"
+            "建议删减低价值描述或切换至「紧凑」排版密度；请查看 PDF 预览确认实际页数。"
             if density != "compact"
             else "已使用紧凑密度，建议继续删减低价值描述，保留核心成果。",
         )
@@ -323,7 +478,46 @@ def evaluate_resume(
             "发现学生腔或低价值描述：" + "、".join(low_value),
             "改写为真实交付物、具体动作与量化结果；删去课程证书、主观反馈和无关杂务。",
         )
-    bullets = re.findall(r"(?m)^\s*[-*+]\s+(.+)$", resume_markdown)
+    _, list_items = resume_structure(resume_markdown)
+    bullets = [text for _, text in list_items]
+    mixed = {plain(bullet): bullet for bullet in bullets if mixed_admin_and_technical(bullet)}
+    if tailoring_output is not None:
+        sections = (
+            [tailoring_output]
+            if isinstance(tailoring_output, SingleExperienceRewriteOutput)
+            else tailoring_output.tailored_experiences
+        )
+        visible_bullets = {plain(bullet) for bullet in bullets}
+        for section in sections:
+            for bullet in section.bullets:
+                key = plain(bullet.bullet_text)
+                if key not in visible_bullets:
+                    continue
+                sources = [
+                    valid_facts[fact_id]
+                    for fact_id in bullet.source_fact_ids
+                    if fact_id in valid_facts
+                ]
+                if hard_topic_join(bullet.bullet_text, sources):
+                    mixed.setdefault(key, bullet.bullet_text)
+                source = "\n".join(fact["text"] for fact in sources)
+                details = [term for term in TECH_DETAILS if keyword_present(term, source)]
+                if len(details) >= 2 and not any(
+                    keyword_present(term, bullet.bullet_text) for term in details
+                ):
+                    issue(
+                        "info",
+                        "表达含金量",
+                        f"要点「{bullet.bullet_text[:56]}」过于抽象，流失了源事实中的具体实现细节。",
+                        f"对照事实保留相关工具或机制，如{'、'.join(details[:4])}。",
+                    )
+    for bullet in mixed.values():
+        issue(
+            "warning",
+            "表达含金量",
+            f"疑似缝合不同性质的工作：「{bullet[:72]}」",
+            "每条聚焦一个主题，拆开独立的工作；与岗位无关的行政杂务可直接删去。",
+        )
     bold_bullets = sum(bool(re.search(r"\*\*[^*\n]+\*\*", bullet)) for bullet in bullets)
     if bullets and bold_bullets / len(bullets) < 0.3:
         issue(
@@ -336,7 +530,7 @@ def evaluate_resume(
     if not bullets:
         impact -= 30
         issue(
-            "info", "表达含金量", "未发现 - 开头的简历要点。", "将具体行动和结果整理为简洁的列表。"
+            "info", "表达含金量", "未发现列表形式的简历要点。", "将具体行动和结果整理为简洁的列表。"
         )
     elif quantified / len(bullets) < 0.4:
         impact -= 20

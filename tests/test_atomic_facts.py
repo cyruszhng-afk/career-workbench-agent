@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.database import SCHEMA, Database
 from app.main import create_app
-from app.services import Store, UserError, extract_atomic_facts
+from app.services import Store, UserError, experience_with_facts, extract_atomic_facts
 from examples.seed import seed
 from tests.conftest import experience, save_draft
 
@@ -38,17 +38,27 @@ ___
 """
     facts = extract_atomic_facts(7, markdown)
     assert facts == [
-        {"fact_id": "EXP7_F01", "section": "核心事实", "text": "首个标题前的内容。"},
-        {"fact_id": "EXP7_F02", "section": "背景", "text": "普通段落第一行"},
-        {"fact_id": "EXP7_F03", "section": "背景", "text": "普通段落第二行"},
-        {"fact_id": "EXP7_F04", "section": "任务", "text": "完成数据整理。"},
-        {"fact_id": "EXP7_F05", "section": "任务", "text": "编写说明。"},
-        {"fact_id": "EXP7_F06", "section": "行动", "text": "使用 **Python、pandas** 清洗数据。"},
-        {"fact_id": "EXP7_F07", "section": "行动", "text": "写单元测试。"},
-        {"fact_id": "EXP7_F08", "section": "行动", "text": "输出报告。"},
-        {"fact_id": "EXP7_F09", "section": "结果", "text": "交付可运行的工具。"},
-        {"fact_id": "EXP7_F10", "section": "后续", "text": "保留待补充的描述。"},
-        {"fact_id": "EXP7_F11", "section": "备注", "text": "数字 1.23 和 C++ 保持原样。"},
+        {"fact_id": "EXP7_F01", "section": "通用", "topic": "通用", "text": "首个标题前的内容。"},
+        {"fact_id": "EXP7_F02", "section": "背景", "topic": "背景", "text": "普通段落第一行"},
+        {"fact_id": "EXP7_F03", "section": "背景", "topic": "背景", "text": "普通段落第二行"},
+        {"fact_id": "EXP7_F04", "section": "任务", "topic": "任务", "text": "完成数据整理。"},
+        {"fact_id": "EXP7_F05", "section": "任务", "topic": "任务", "text": "编写说明。"},
+        {
+            "fact_id": "EXP7_F06",
+            "section": "行动",
+            "topic": "行动",
+            "text": "使用 **Python、pandas** 清洗数据。",
+        },
+        {"fact_id": "EXP7_F07", "section": "行动", "topic": "行动", "text": "写单元测试。"},
+        {"fact_id": "EXP7_F08", "section": "行动", "topic": "行动", "text": "输出报告。"},
+        {"fact_id": "EXP7_F09", "section": "结果", "topic": "结果", "text": "交付可运行的工具。"},
+        {"fact_id": "EXP7_F10", "section": "后续", "topic": "后续", "text": "保留待补充的描述。"},
+        {
+            "fact_id": "EXP7_F11",
+            "section": "备注",
+            "topic": "备注",
+            "text": "数字 1.23 和 C++ 保持原样。",
+        },
     ]
     assert extract_atomic_facts(7, markdown) == facts
 
@@ -56,6 +66,38 @@ ___
 @pytest.mark.parametrize("content", ["", " \r\n\t", "# 行动\n---\n## 结果\n***\n___"])
 def test_no_facts_for_empty_or_structural_markdown(content):
     assert extract_atomic_facts(1, content) == []
+
+
+def test_list_topic_beats_subheading_and_resets_on_section_change():
+    facts = extract_atomic_facts(
+        4,
+        "抬头下的说明。\n## 行动\n### 日报工具\n"
+        "- **幂等校验**：核对重复提交。\n- 表格配置: 增加权限字段。\n"
+        "- 为重试增加日志。\n- 这是一段很长的说明而不是用于标注主题名称的前缀：保留原文。\n"
+        "## 结果\n交付工具。\n",
+    )
+    assert [fact["topic"] for fact in facts] == [
+        "通用",
+        "幂等校验",
+        "表格配置",
+        "日报工具",
+        "日报工具",
+        "结果",
+    ]
+    assert [fact["section"] for fact in facts] == ["通用", "行动", "行动", "行动", "行动", "结果"]
+    assert facts[1]["text"] == "**幂等校验**：核对重复提交。"
+
+
+def test_legacy_topic_fallback_does_not_reindex_saved_ids(store):
+    exp = experience(store, text="## 行动\n- **日报工具**：增加权限字段。")
+    old_facts = [{"fact_id": "EXP1_F05", "section": "行动", "text": exp["facts"][0]["text"]}]
+    raw = json.dumps(old_facts, ensure_ascii=False)
+    with store.db.transaction(write=True) as c:
+        c.execute("UPDATE experiences SET facts_json=? WHERE id=?", (raw, exp["id"]))
+    assert store.experiences()[0]["facts"] == [{**old_facts[0], "topic": "行动"}]
+    assert experience_with_facts({"facts": [{"text": "无章节"}]})["facts"][0]["topic"] == "通用"
+    with store.db.transaction() as c:
+        assert c.execute("SELECT facts_json FROM experiences").fetchone()[0] == raw
 
 
 def test_ids_are_unique_per_experience_and_support_more_than_99_lines():
@@ -88,7 +130,12 @@ def test_create_recompute_noop_and_archive_keep_version_rules(store):
     )
     assert updated["version"] == 2
     assert updated["facts"] == [
-        {"fact_id": f"EXP{original['id']}_F01", "section": "结果", "text": "交付工具。"}
+        {
+            "fact_id": f"EXP{original['id']}_F01",
+            "section": "结果",
+            "topic": "结果",
+            "text": "交付工具。",
+        }
     ]
     with pytest.raises(UserError, match="其他页面"):
         store.save_experience({**original, "expected_version": 1}, original["id"])

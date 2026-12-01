@@ -10,8 +10,8 @@ import urllib.request
 
 from pydantic import ValidationError
 
-from app.agent.evaluator import verify_tailoring_guardrails
-from app.agent.schemas import ExperienceIntakeOutput
+from app.agent.evaluator import sanitize_markdown_formatting, verify_tailoring_guardrails
+from app.agent.schemas import ExperienceIntakeOutput, ResumeTailoringOutput, SkillGapItem
 from app.services import UserError
 
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -139,6 +139,28 @@ class LLMClient:
             )
             try:
                 output = output_model.model_validate_json(cleaned)
+                if isinstance(output, ResumeTailoringOutput):
+                    output.full_resume_markdown = sanitize_markdown_formatting(
+                        output.full_resume_markdown
+                    )
+                    sections = output.tailored_experiences
+                    if not output.skill_gaps:
+                        output.skill_gaps = [
+                            SkillGapItem(
+                                missing_skill=gap.requirement[:200],
+                                jd_requirement=gap.requirement,
+                                transferable_hint=gap.action_hint
+                                or "核对真实的可迁移经验，面试时如实说明。",
+                            )
+                            for gap in output.jd_gap_matrix
+                            if gap.status == "true_gap"
+                        ]
+                else:
+                    output.markdown_block = sanitize_markdown_formatting(output.markdown_block)
+                    sections = [output]
+                for section in sections:
+                    for bullet in section.bullets:
+                        bullet.bullet_text = sanitize_markdown_formatting(bullet.bullet_text)
                 errors = verify_tailoring_guardrails(output, valid_facts)
                 if not errors:
                     return output
@@ -156,7 +178,7 @@ class LLMClient:
                         "content": "前置校验失败："
                         + json.dumps(errors, ensure_ascii=False)
                         + "。请遵守系统 Schema 和 allowed_facts，修正后返回完整 JSON。"
-                        "事实编号只能出现在 source_fact_ids 中，正文须与要点一致，不得补造事实。",
+                        "事实编号只能出现在结构化引用中，正文须与要点一致，不得补造事实。",
                     },
                 ]
             )
