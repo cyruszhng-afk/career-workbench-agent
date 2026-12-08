@@ -13,7 +13,7 @@ from app.agent.llm_client import LLMClient
 from app.agent.schemas import ResumeTailoringOutput
 from app.agent.skills import ResumeTailoringSkill, SingleExperienceRewriteSkill
 from app.layout import LAYOUT_PRESETS, page_budget
-from app.pdf_export import TooLong, resume_pdf
+from app.pdf_export import TooLong, resume_pdf, split_trailing_date
 from app.services import UserError
 from tests.conftest import experience, save_draft
 from tests.test_phase2b import facts, tailoring_output
@@ -365,3 +365,109 @@ def test_priority_order_is_checked_against_body():
     errors = verify_tailoring_guardrails(output, allowed)
     assert any("priority_rank" in error for error in errors)
     assert any("正文经历顺序" in error for error in errors)
+
+
+def test_dual_source_skills_role_perspective_and_overbold_evaluation(store):
+    exp = experience(
+        store,
+        text="## 行动\n- **工作台设计**：2026.09 至今使用 Python、FastAPI 与 SQLite 落地产品原型。",
+        title="求职工作台",
+    )
+    ctx = transform_tailoring_context(
+        company="示例公司",
+        position="AI 产品实习生",
+        jd_text="负责 AI 产品需求分析、交互设计与评测指标制定，熟悉 Python。",
+        selected_experiences=[exp],
+        user_settings=store.get_settings(),
+    )
+    system_prompt = convert_tailoring_to_llm(ctx, ResumeTailoringSkill())[0]["content"]
+    assert "专业技能章节可从 user_profile 与 allowed_facts" in system_prompt
+    assert "岗位视角自适应" in system_prompt
+    assert "严禁猜测或编造日期" in system_prompt
+
+    heading = "求职工作台 | 独立产品设计与开发 | 2026.09 — 至今"
+    bullet = "**产品定义与交互设计**：使用 Python、FastAPI 与 SQLite 落地产品原型。"
+    body = (
+        "# 林知行\n\n"
+        "## 核心 AI 产品项目与作品\n"
+        f"### {heading}\n"
+        "技术栈：Python、FastAPI、SQLite\n"
+        f"- {bullet}\n\n"
+        "## 专业技能\n"
+        "- **产品与技术栈**：Python、FastAPI、SQLite"
+    )
+    output = ResumeTailoringOutput.model_validate(
+        {
+            "target_persona": "兼具产品交互设计与工程落地能力的 AI 产品实习生",
+            "strategy_summary": "核心 AI 产品项目前置，联合提炼真实技能。",
+            "tailored_experiences": [
+                {
+                    "experience_id": exp["id"],
+                    "experience_title": "求职工作台",
+                    "section_heading": heading,
+                    "relevance_tier": "core",
+                    "priority_rank": 1,
+                    "bullets": [
+                        {
+                            "topic": "工作台设计",
+                            "bullet_text": bullet,
+                            "source_fact_ids": [exp["facts"][0]["fact_id"]],
+                            "matched_jd_keywords": ["Python"],
+                        }
+                    ],
+                }
+            ],
+            "full_resume_markdown": body,
+        }
+    )
+    assert verify_tailoring_guardrails(output, ctx.valid_facts) == []
+    clean_report = evaluate_resume(ctx.jd_text, body, ctx.valid_facts, ctx.profile, output)
+    assert clean_report.citation_check_passed and clean_report.faithfulness_score == 100
+    assert not any("加粗" in issue.message for issue in clean_report.issues)
+
+    overbold = "- **标题**：使用 **Python**、**FastAPI**、**SQLite** 完成 **原型**。"
+    overbold_report = evaluate_resume("Python", overbold, ctx.valid_facts, ctx.profile)
+    assert any("超过 3 处" in issue.message for issue in overbold_report.issues)
+
+
+@pytest.mark.parametrize("density", LAYOUT_PRESETS)
+def test_pdf_section_dividers_right_aligned_dates_and_subtitles(density):
+    assert split_trailing_date("<b>示例大学</b> | 工学硕士 | 2025.09 — 至今") == (
+        "<b>示例大学</b> | 工学硕士",
+        "2025.09 — 至今",
+    )
+    assert split_trailing_date("求职工作台 | 独立开发 | 2026.06-2026.09") == (
+        "求职工作台 | 独立开发",
+        "2026.06-2026.09",
+    )
+    assert split_trailing_date("求职工作台 | 独立项目") is None
+    assert split_trailing_date("电话：123 | 邮箱：demo@example.com") is None
+    assert split_trailing_date("<b>跨列加粗 | 2026.09</b>") is None
+
+    markdown_text = (
+        "# 林知行\n电话：13800000000 | 邮箱：demo@example.com\n\n"
+        "## 教育背景\n"
+        "**示例理工大学** | 管理科学与工程（工学硕士） | 2025.09 — 至今\n"
+        "研究方向：数据挖掘、智能体工程 | 核心课程：决策理论与方法\n\n"
+        "## 核心 AI 产品项目与作品\n"
+        "### 求职工作台 | 独立产品设计与开发 | 2026.09 — 至今\n"
+        "技术栈：Python、FastAPI、SQLite\n"
+        "- **产品定义与交互设计**：落地分块编辑与三档密度 A4 预览。"
+    )
+    pdf_bytes = resume_pdf(markdown_text, image_bytes("gray"), layout_density=density)
+    reader = PdfReader(BytesIO(pdf_bytes))
+    assert len(reader.pages) == 1
+    page = reader.pages[0]
+    extracted = page.extract_text()
+    for expected in (
+        "示例理工大学",
+        "2025.09 — 至今",
+        "研究方向：数据挖掘",
+        "技术栈：Python、FastAPI、SQLite",
+        "产品定义与交互设计",
+    ):
+        assert expected in extracted
+    ops = list(ContentStream(page.get_contents(), reader).operations)
+    font_sizes = [float(args[1]) for args, op in ops if op == b"Tf"]
+    assert min(font_sizes) >= 9.0
+    assert sum(op == b"l" for _, op in ops) >= 2

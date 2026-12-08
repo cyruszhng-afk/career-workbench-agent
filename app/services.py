@@ -291,6 +291,20 @@ class Store:
             """)
             ]
 
+    def experience(self, item_id: int):
+        with self.db.transaction() as c:
+            row = c.execute(
+                """
+                SELECT e.*, (SELECT count(*) FROM workspace_experience_refs r
+                WHERE r.experience_id=e.id) AS reference_count
+                FROM experiences e WHERE e.id=?
+                """,
+                (item_id,),
+            ).fetchone()
+            if row is None:
+                raise UserError("这条记录不存在。", 404)
+            return self._experience(c, dict(row))
+
     def save_experience(self, data: dict, item_id: int | None = None):
         title = data["title"].strip()
         category = data["category"]

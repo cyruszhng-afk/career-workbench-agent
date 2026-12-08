@@ -19,7 +19,7 @@ from app.agent.context_pipeline import (
 )
 from app.agent.evaluator import evaluate_resume
 from app.agent.llm_client import LLMClient, test_connection, validate_base_url
-from app.agent.schemas import ResumeTailoringOutput, SupplementaryAnswer
+from app.agent.schemas import IntakeMode, ResumeTailoringOutput, SupplementaryAnswer
 from app.agent.skills import (
     ExperienceIntakeSkill,
     ResumeTailoringSkill,
@@ -131,6 +131,8 @@ class IntakeInput(Input):
     title: str = Field(default="", max_length=200)
     category: str = Field(default="项目", max_length=20)
     content_markdown: str = Field(default="", max_length=50000)
+    narrative_text: str = Field(default="", max_length=30000)
+    intake_mode: IntakeMode = "standard"
     material_ids: list[int] = Field(default_factory=list, max_length=50)
     supplementary_answers: list[SupplementaryAnswer] = Field(default_factory=list, max_length=3)
     user_instruction: str = Field(default="", max_length=1000)
@@ -279,6 +281,7 @@ def create_app(db_path: str | Path | None = None):
             context={
                 "workspace": workspace,
                 "experiences": store.experiences(),
+                "categories": CATEGORIES,
                 "active": "archived" if workspace["archived_at"] else "workspaces",
                 "page_title": workspace["position"],
             },
@@ -334,6 +337,8 @@ def create_app(db_path: str | Path | None = None):
             title=data.title,
             category=data.category,
             draft_markdown=data.content_markdown,
+            narrative_text=data.narrative_text,
+            intake_mode=data.intake_mode,
             material_ids=data.material_ids,
             supplementary_answers=data.supplementary_answers,
             writing_rules=settings["writing_rules"],
@@ -477,6 +482,10 @@ def create_app(db_path: str | Path | None = None):
     @app.get("/api/experiences")
     def experiences_api():
         return store.experiences()
+
+    @app.get("/api/experiences/{item_id}")
+    def experience_api(item_id: int):
+        return store.experience(item_id)
 
     @app.post("/api/experiences", status_code=201)
     def create_experience(data: ExperienceInput):
