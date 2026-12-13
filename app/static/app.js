@@ -317,16 +317,76 @@ settingsForm.addEventListener("submit", event => {
 });
 settingsDialog.addEventListener("close", () => { $("#llm-api-key").value = ""; });
 
-if ($("#experience-data")) {
-  const experiences = JSON.parse($("#experience-data").textContent);
+const STARTER_EXPERIENCE_MARKDOWN = "## 背景\n\n\n## 任务\n\n\n## 行动\n\n\n## 结果\n";
+function hasSubstantiveDraft(text) {
+  return text.split(/\r?\n/).some(line => line.trim() && !/^\s*(?:#{1,6}(?:\s.*)?|[-*_ ]{3,})\s*$/.test(line));
+}
+
+let openExperienceDialog = null;
+if ($("#experience-dialog")) {
   const dialog = $("#experience-dialog");
   const form = $("#experience-form");
+  const markdown = $("[name=content_markdown]", form);
+  const narrative = $("#experience-narrative");
   let editing = null;
+  let dialogMode = "standard";
+  let activeTab = "narrative";
+  let lastIntakeMode = "standard";
   let attachedMaterials = [];
   let newMaterialIds = new Set();
   let previousExperienceMarkdown = null;
   let followupState = null;
-  const markdown = $("[name=content_markdown]", form);
+  let unmergedNarrative = false;
+  let categoryTouched = false;
+  let saveOptions = {fromWorkspace: false, isExistingWorkspaceRef: false, referencedVersion: null, onSaved: null};
+
+  function syncIntakeUi() {
+    $("#intake-tab-narrative").textContent = editing ? "追加进展 / 补充事实" : "打字自述录入";
+    $("#intake-tab-materials").textContent = attachedMaterials.length ? `挂载原始材料 (${attachedMaterials.length})` : "挂载原始材料";
+    $$("[data-intake-tab]", form).forEach(tab => {
+      const selected = tab.dataset.intakeTab === activeTab;
+      tab.classList.toggle("selected", selected);
+      tab.setAttribute("aria-pressed", String(selected));
+    });
+    $("#narrative-intake-box").hidden = activeTab !== "narrative";
+    $("#materials-intake-box").hidden = activeTab !== "materials";
+    if (editing) {
+      $("#narrative-box-title").textContent = "本次新增进展或补充细节（打字自述）";
+      $("#narrative-mode-badge").textContent = "无损增量融合";
+      $("#narrative-box-hint").textContent = "直接打字描述新进展、补充细节或指标更新（无需按 STAR 格式）；AI 会将新内容增量融入下方现有正文，保留其余已确认事实不变。";
+      narrative.placeholder = "例如：新增了离线黄金集盲测与线上 24h 回复率护栏指标；或将原来运行一个月 500 条记录更新为运行两月累计约千条记录……";
+      $("#run-narrative-intake-btn").textContent = "AI 增量融入正文";
+      $("#narrative-to-draft-btn").textContent = "不调 AI，追加到正文手改";
+      $("#experience-markdown-label").textContent = `当前经历正文（基线 v${editing.version}）`;
+      $("#experience-dialog-title").textContent = dialogMode === "incremental" ? `更新经历进展 · v${editing.version}` : `编辑经历 · v${editing.version}`;
+    } else {
+      $("#narrative-box-title").textContent = "个人自述讲述";
+      $("#narrative-mode-badge").textContent = "无需按格式填写";
+      $("#narrative-box-hint").textContent = "像平时跟人介绍一样直接打字讲述即可：当时做什么事、你具体负责哪部分、用了什么工具或方法、最后做出了什么交付物或效果。";
+      narrative.placeholder = "例如：去年暑假我在某电商平台做内容标注实习生，主要评估大模型生成的商品图、短视频和文案。两个月大概处理了三千多条数据，把常见的物体变形、常识错误归纳成结构化报告反馈给算法团队优化 Prompt……";
+      $("#run-narrative-intake-btn").textContent = "AI 从自述提炼 STAR";
+      $("#narrative-to-draft-btn").textContent = "不调 AI，直接转入正文手改";
+      $("#experience-markdown-label").textContent = "经历正文";
+      $("#experience-dialog-title").textContent = dialogMode === "narrative" ? "自述录入经历" : "新增经历";
+    }
+    const showWorkspaceSync = Boolean(saveOptions.fromWorkspace && editing && saveOptions.isExistingWorkspaceRef);
+    $("#workspace-sync-option").hidden = !showWorkspaceSync;
+    if (saveOptions.fromWorkspace && editing) {
+      const nextVersion = editing.version + 1;
+      if (showWorkspaceSync && saveOptions.referencedVersion && saveOptions.referencedVersion < editing.version) {
+        $("#experience-version-hint").textContent = `公共库当前为 v${editing.version}（本岗位原引用 v${saveOptions.referencedVersion}）；保存后将升至 v${nextVersion}。`;
+      } else if (showWorkspaceSync) {
+        $("#experience-version-hint").textContent = `保存后公共库将升至 v${nextVersion}；勾选上方同步不会覆盖右侧已编辑的简历正文。`;
+      } else {
+        $("#experience-version-hint").textContent = `保存后公共库将升至 v${nextVersion}，当前岗位勾选该经历时会自动使用新版事实。`;
+      }
+    } else if (saveOptions.fromWorkspace) {
+      $("#experience-version-hint").textContent = "保存后将写入公共经历库，并自动在当前岗位勾选这段经历。";
+    } else {
+      $("#experience-version-hint").textContent = "修改正文或材料关联后版本号 +1；岗位会收到更新提醒，已有简历不会自动改写。";
+    }
+  }
+
   function showMaterials() {
     const list = $("#attached-materials-list");
     list.replaceChildren();
@@ -340,11 +400,13 @@ if ($("#experience-data")) {
         if (busy) return;
         attachedMaterials = attachedMaterials.filter(item => item.id !== material.id);
         showMaterials();
+        syncIntakeUi();
         markDialogDirty(dialog);
       });
       row.append(remove);
       list.append(row);
     });
+    syncIntakeUi();
   }
   function showFollowups(result) {
     followupState = result;
@@ -370,29 +432,103 @@ if ($("#experience-data")) {
     error.textContent = message;
     error.hidden = false;
   }
-  async function runIntake(withAnswers) {
+  $$("[data-intake-tab]", form).forEach(tab => tab.addEventListener("click", () => {
+    activeTab = tab.dataset.intakeTab;
+    syncIntakeUi();
+    if (activeTab === "narrative") narrative.focus();
+  }));
+  narrative.addEventListener("input", () => {
+    unmergedNarrative = Boolean(narrative.value.trim());
+  });
+  form.elements.category.addEventListener("change", () => {
+    categoryTouched = true;
+  });
+  $("#narrative-to-draft-btn").addEventListener("click", () => {
+    const raw = narrative.value.trim();
+    if (!raw) {
+      experienceError("请先在自述框中输入要整理或补充的内容。");
+      narrative.focus();
+      return;
+    }
+    $(".form-error", form).hidden = true;
+    const bullets = raw.split(/\r?\n+/).map(line => line.trim()).filter(Boolean)
+      .map(line => /^(?:[-*+]\s|\d+[.)]\s)/.test(line) ? line : `- ${line}`).join("\n");
+    if (!hasSubstantiveDraft(markdown.value)) {
+      markdown.value = `## 背景\n待补充\n\n## 任务\n待补充\n\n## 行动\n${bullets}\n\n## 结果\n待补充\n`;
+    } else {
+      const resultHeading = markdown.value.match(/^##[ \t]+结果[ \t]*$/m);
+      if (resultHeading && resultHeading.index !== undefined) {
+        const index = resultHeading.index;
+        markdown.value = `${markdown.value.slice(0, index).trimEnd()}\n${bullets}\n\n${markdown.value.slice(index)}`;
+      } else {
+        markdown.value = `${markdown.value.trimEnd()}\n${bullets}\n`;
+      }
+    }
+    narrative.value = "";
+    unmergedNarrative = false;
+    markDialogDirty(dialog);
+    markdown.focus();
+    notice("自述内容已转入下方经历正文，请核对或补充 STAR 各段后保存。");
+  });
+
+  async function runIntake({source = "toolbar", withAnswers = false} = {}) {
     if ($("#pasted-material-text").value.trim()) { experienceError("请先点击“添加片段”，将粘贴的材料挂载后再梳理。"); return; }
     const answers = withAnswers ? $$("[data-followup-question]", form)
       .filter(input => input.value.trim()).map(input => ({question: input.dataset.followupQuestion, answer: input.value.trim()})) : [];
     if (withAnswers && !answers.length) { experienceError("请至少填写一项补充细节。"); return; }
-    const data = {title: form.elements.title.value, category: form.elements.category.value,
-      content_markdown: markdown.value, material_ids: attachedMaterials.map(item => item.id), supplementary_answers: answers,
-      user_instruction: $("#intake-instruction").value.trim()};
-    const before = {markdown: markdown.value, title: form.elements.title.value, category: form.elements.category.value,
-      followups: followupState ? {...followupState, follow_up_questions: followupState.follow_up_questions.map((q, index) => ({...q, answer: $$("[data-followup-question]", form)[index].value}))} : null};
+    const narrativeText = narrative.value.trim();
+    if (source === "narrative" && !narrativeText && !attachedMaterials.length) {
+      experienceError(editing ? "请先填写本次新增进展或挂载新材料。" : "请先在自述框中打字讲述这段经历。");
+      narrative.focus();
+      return;
+    }
+    let intakeMode = "standard";
+    if (withAnswers) {
+      intakeMode = lastIntakeMode;
+    } else if (source === "narrative" || (unmergedNarrative && narrativeText)) {
+      intakeMode = editing && hasSubstantiveDraft(markdown.value) ? "incremental" : "narrative";
+    }
+    const sendNarrative = withAnswers
+      ? (intakeMode === "narrative" ? narrativeText : "")
+      : narrativeText;
+    const data = {
+      title: form.elements.title.value,
+      category: form.elements.category.value,
+      content_markdown: markdown.value,
+      narrative_text: sendNarrative,
+      intake_mode: intakeMode,
+      material_ids: attachedMaterials.map(item => item.id),
+      supplementary_answers: answers,
+      user_instruction: $("#intake-instruction").value.trim(),
+    };
+    const before = {
+      markdown: markdown.value,
+      narrative: narrative.value,
+      unmergedNarrative,
+      title: form.elements.title.value,
+      category: form.elements.category.value,
+      categoryTouched,
+      followups: followupState ? {...followupState, follow_up_questions: followupState.follow_up_questions.map((q, index) => ({...q, answer: $$("[data-followup-question]", form)[index].value}))} : null,
+    };
     await action(async () => {
-      const button = withAnswers ? $("#apply-followup-btn") : $("#run-intake-btn");
+      const button = withAnswers ? $("#apply-followup-btn") : (source === "narrative" ? $("#run-narrative-intake-btn") : $("#run-intake-btn"));
       const label = button.textContent;
-      button.textContent = "正在梳理...";
+      button.textContent = intakeMode === "incremental" ? "正在增量融入..." : "正在梳理...";
       form.setAttribute("aria-busy", "true");
       try {
         const result = await api("/api/agent/experiences/intake", data);
         previousExperienceMarkdown = before;
+        lastIntakeMode = intakeMode;
         markdown.value = result.structured_star_markdown;
         if (!form.elements.title.value.trim()) form.elements.title.value = result.title_suggestion;
+        if (!editing && !categoryTouched && result.category_suggestion) form.elements.category.value = result.category_suggestion;
+        if (intakeMode === "incremental" && !withAnswers) narrative.value = "";
+        unmergedNarrative = false;
         $("#undo-intake-btn").hidden = false;
         showFollowups(result);
-        if (!result.follow_up_questions.length) notice("经历已梳理为 STAR 结构，核心要素完整，可直接核对并保存。");
+        if (!result.follow_up_questions.length) {
+          notice(intakeMode === "incremental" ? "新增进展已无损融入下方 STAR 正文，请核对后保存。" : "经历已梳理为 STAR 结构，核心要素完整，可直接核对并保存。");
+        }
         markDialogDirty(dialog);
         if ($("#experience-preview-details").open) $("#experience-preview").innerHTML = await api("/api/preview", {text: markdown.value});
       } finally {
@@ -401,8 +537,9 @@ if ($("#experience-data")) {
       }
     }, form);
   }
-  $("#run-intake-btn").addEventListener("click", () => runIntake(false));
-  $("#apply-followup-btn").addEventListener("click", () => runIntake(true));
+  $("#run-narrative-intake-btn").addEventListener("click", () => runIntake({source: "narrative"}));
+  $("#run-intake-btn").addEventListener("click", () => runIntake({source: "toolbar"}));
+  $("#apply-followup-btn").addEventListener("click", () => runIntake({withAnswers: true}));
   $("#dismiss-intake-followup-btn").addEventListener("click", () => {
     $("#intake-followup-panel").hidden = true;
     $("#experience-markdown").focus();
@@ -410,8 +547,11 @@ if ($("#experience-data")) {
   $("#undo-intake-btn").addEventListener("click", async () => {
     if (!previousExperienceMarkdown) return;
     markdown.value = previousExperienceMarkdown.markdown;
+    narrative.value = previousExperienceMarkdown.narrative;
+    unmergedNarrative = previousExperienceMarkdown.unmergedNarrative;
     form.elements.title.value = previousExperienceMarkdown.title;
     form.elements.category.value = previousExperienceMarkdown.category;
+    categoryTouched = previousExperienceMarkdown.categoryTouched;
     showFollowups(previousExperienceMarkdown.followups);
     previousExperienceMarkdown = null;
     $("#undo-intake-btn").hidden = true;
@@ -470,16 +610,33 @@ if ($("#experience-data")) {
     // Only newly uploaded, unsaved materials are discarded. Saved attachments stay intact.
     discarded.forEach(id => api(`/api/materials/${id}`, {}, "DELETE").catch(() => {}));
   });
-  const starter = "## 背景\n\n\n## 任务\n\n\n## 行动\n\n\n## 结果\n";
-  function openExperience(id = null) {
-    editing = id === null ? null : experiences.find(item => item.id === Number(id));
+
+  openExperienceDialog = ({
+    experience = null,
+    mode = "standard",
+    fromWorkspace = false,
+    isExistingWorkspaceRef = false,
+    referencedVersion = null,
+    gapHint = "",
+    onSaved = null,
+  } = {}) => {
+    editing = experience;
+    dialogMode = mode;
+    activeTab = mode === "standard" ? "materials" : "narrative";
+    lastIntakeMode = mode;
+    saveOptions = {fromWorkspace, isExistingWorkspaceRef, referencedVersion, onSaved};
     form.reset();
     $("[name=title]", form).value = editing?.title || "";
     $("[name=category]", form).value = editing?.category || "项目";
-    $("[name=content_markdown]", form).value = editing?.content_markdown || starter;
-    $("#experience-dialog-title").textContent = editing ? `编辑经历 · v${editing.version}` : "新增经历";
+    $("[name=content_markdown]", form).value = editing?.content_markdown || STARTER_EXPERIENCE_MARKDOWN;
+    narrative.value = "";
+    unmergedNarrative = false;
+    categoryTouched = Boolean(editing);
     $(".form-error", form).hidden = true;
+    $("#experience-gap-context").hidden = !gapHint;
+    $("#experience-gap-context-text").textContent = gapHint;
     $("#experience-preview-details").open = false;
+    $("#sync-after-save-toggle").checked = true;
     attachedMaterials = [...(editing?.materials || [])];
     newMaterialIds = new Set();
     previousExperienceMarkdown = null;
@@ -489,12 +646,12 @@ if ($("#experience-data")) {
     $("#undo-intake-btn").hidden = true;
     $("#paste-material-panel").hidden = true;
     $("#paste-material-btn").setAttribute("aria-expanded", "false");
+    syncIntakeUi();
     cleanDialog(dialog);
     dialog.showModal();
-  }
-  $("#new-experience").addEventListener("click", () => openExperience());
-  $("#first-experience")?.addEventListener("click", () => openExperience());
-  $$('[data-edit-experience]').forEach(button => button.addEventListener("click", () => openExperience(button.dataset.editExperience)));
+    if (activeTab === "narrative") narrative.focus();
+  };
+
   form.addEventListener("submit", event => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(form));
@@ -503,14 +660,29 @@ if ($("#experience-data")) {
       experienceError("还有未添加的材料片段，请先点击“添加片段”或清空片段内容。");
       return;
     }
+    if (unmergedNarrative && narrative.value.trim()) {
+      experienceError("自述框中还有未融入正文的内容，请先点击「AI 提炼 / 融入正文」或「不调 AI 转入正文手改」。");
+      return;
+    }
+    if (!hasSubstantiveDraft(data.content_markdown || "")) {
+      experienceError("经历正文还没有实际内容，请先通过自述提炼、材料梳理或直接填写正文后再保存。");
+      return;
+    }
     if (editing) data.expected_version = editing.version;
+    const syncToWorkspace = $("#sync-after-save-toggle").checked;
     action(async () => {
-      await api(editing ? `/api/experiences/${editing.id}` : "/api/experiences", data, editing ? "PUT" : "POST");
+      const saved = await api(editing ? `/api/experiences/${editing.id}` : "/api/experiences", data, editing ? "PUT" : "POST");
       const unused = [...newMaterialIds].filter(id => !data.material_ids.includes(id));
       newMaterialIds.clear();
       await Promise.allSettled(unused.map(id => api(`/api/materials/${id}`, {}, "DELETE")));
-      cleanDialog(dialog);
-      location.reload();
+      if (saveOptions.onSaved) {
+        await saveOptions.onSaved(saved, {isNew: !editing, syncToWorkspace});
+        cleanDialog(dialog);
+        dialog.close();
+      } else {
+        cleanDialog(dialog);
+        location.reload();
+      }
     }, form);
   });
   $("#experience-preview-details").addEventListener("toggle", async event => {
@@ -518,6 +690,23 @@ if ($("#experience-data")) {
     try { $("#experience-preview").innerHTML = await api("/api/preview", {text: $("[name=content_markdown]", form).value}); }
     catch (err) { notice(err.message, true); }
   });
+}
+
+if ($("#experience-data")) {
+  const experiences = JSON.parse($("#experience-data").textContent);
+  const findExp = id => experiences.find(item => item.id === Number(id)) || null;
+  $("#new-experience")?.addEventListener("click", () => openExperienceDialog?.({mode: "standard"}));
+  $("#new-narrative-experience")?.addEventListener("click", () => openExperienceDialog?.({mode: "narrative"}));
+  $("#first-experience")?.addEventListener("click", () => openExperienceDialog?.({mode: "standard"}));
+  $("#first-narrative-experience")?.addEventListener("click", () => openExperienceDialog?.({mode: "narrative"}));
+  $$("[data-update-experience]").forEach(button => button.addEventListener("click", () => {
+    const exp = findExp(button.dataset.updateExperience);
+    if (exp) openExperienceDialog?.({experience: exp, mode: "incremental"});
+  }));
+  $$("[data-edit-experience]").forEach(button => button.addEventListener("click", () => {
+    const exp = findExp(button.dataset.editExperience);
+    if (exp) openExperienceDialog?.({experience: exp, mode: "standard"});
+  }));
   $$('[data-archive]').forEach(button => button.addEventListener("click", () => action(async () => {
     await api(`/api/experiences/${button.dataset.archive}/archive`, {archived: button.dataset.value === "true"});
     location.reload();
@@ -713,6 +902,21 @@ if ($("#workspace-data")) {
           if (gap.evidence_fact_ids?.length) card.append(factChips(gap.evidence_fact_ids));
           if (status === "true_gap") card.append(node("p", "当前资料无证据支持，勿编造进简历。", "form-hint"));
           if (gap.action_hint) card.append(node("p", gap.action_hint));
+          if (editable && status === "expression_gap" && gap.evidence_fact_ids?.length) {
+            const expId = gap.evidence_fact_ids.map(factId => {
+              const match = /^EXP(\d+)_/i.exec(factId);
+              return match ? Number(match[1]) : null;
+            }).find(candidate => candidate && !workspace.refs.find(r => r.experience_id === candidate)?.source_deleted);
+            if (expId) {
+              const supplement = node("button", "＋ 补充该经历事实", "text-button gap-update-btn");
+              supplement.type = "button";
+              supplement.addEventListener("click", () => openWorkspaceExperienceUpdate(
+                expId,
+                `${gap.requirement}${gap.action_hint ? " — " + gap.action_hint : ""}`,
+              ));
+              card.append(supplement);
+            }
+          }
           matrix.append(card);
         }
       }
@@ -807,7 +1011,10 @@ if ($("#workspace-data")) {
       const tailoredHeading = workspace.agent_state?.tailoring_trace?.tailored_experiences?.find(section => section.experience_id === ref.experience_id)?.section_heading;
       const headingIndex = lines.findIndex(line => {
         const match = line.match(/^###\s+(.+?)\s*$/);
-        return match && [ref.experience.title, tailoredHeading].includes(match[1]);
+        if (!match) return false;
+        const rawHeading = match[1].trim();
+        const baseHeading = rawHeading.split(/\s*[|｜]\s*/)[0].replace(/\*\*/g, "").trim();
+        return [ref.experience.title, tailoredHeading].includes(rawHeading) || baseHeading === ref.experience.title;
       });
       if (headingIndex < 0) {
         setResume(`${editor.value.trimEnd()}${editor.value.trim() ? "\n\n" : ""}${rewrite.markdown_block}\n`);
@@ -817,7 +1024,12 @@ if ($("#workspace-data")) {
       for (let index = headingIndex + 1; index < lines.length; index++) {
         if (/^#{1,3}\s+/.test(lines[index])) { end = index; break; }
       }
-      lines.splice(headingIndex, end - headingIndex, ...rewrite.markdown_block.split("\n"), "");
+      let firstContent = headingIndex + 1;
+      while (firstContent < end && !lines[firstContent].trim()) firstContent++;
+      const hasSubtitle = firstContent < end && !/^\s*(?:[-*+]\s|\d+[.)]\s)/.test(lines[firstContent]);
+      const preservedHeader = hasSubtitle ? [lines[headingIndex], lines[firstContent]] : [lines[headingIndex]];
+      const rewrittenBullets = rewrite.markdown_block.split("\n").slice(1);
+      lines.splice(headingIndex, end - headingIndex, ...preservedHeader, ...rewrittenBullets, "");
       setResume(lines.join("\n"));
     });
     actions.append(copy, replace);
@@ -835,6 +1047,12 @@ if ($("#workspace-data")) {
       const facts = ref.experience.facts;
       if (Array.isArray(facts)) meta.append(node("span", `· ${facts.length} 条事实`));
       if (editable) {
+        if (!ref.source_deleted && !ref.archived_at) {
+          const updateExp = node("button", "＋ 更新经历", "text-button");
+          updateExp.type = "button";
+          updateExp.addEventListener("click", () => openWorkspaceExperienceUpdate(ref.experience_id));
+          meta.append(updateExp);
+        }
         const rewriteToggle = node("button", "AI 重写此段", "text-button");
         rewriteToggle.type = "button";
         rewriteToggle.addEventListener("click", () => {
@@ -921,6 +1139,88 @@ if ($("#workspace-data")) {
     if (!refs.length) container.append(node("p", frozen ? "投递时未引用公共经历。" : "尚未保存引用的经历。", "form-hint"));
     if (editable) $("#stale-banner").hidden = !workspace.refs.some(ref => ref.stale);
   }
+  async function handleWorkspaceExperienceSaved(savedExp, {isNew, syncToWorkspace}) {
+    const picker = $(".experience-picker");
+    if (picker) {
+      let checkbox = $(`[name=experience_ids][value="${savedExp.id}"]`, picker);
+      if (!checkbox && isNew) {
+        $("p.muted", picker)?.remove();
+        const row = node("label", "", "checkbox-row");
+        checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.name = "experience_ids";
+        checkbox.value = String(savedExp.id);
+        checkbox.checked = true;
+        checkbox.addEventListener("input", () => { setDirty(true); updateEvalFreshness(); });
+        const text = document.createElement("span");
+        row.append(checkbox, text);
+        picker.prepend(row);
+      }
+      if (checkbox) {
+        checkbox.dataset.version = String(savedExp.version);
+        const text = checkbox.nextElementSibling;
+        if (text) {
+          const archivedSuffix = savedExp.archived_at ? " · 已归档" : "";
+          text.replaceChildren(
+            document.createTextNode(savedExp.title),
+            node("small", `${savedExp.category} · 公共库 v${savedExp.version}${archivedSuffix}`),
+          );
+        }
+      }
+    }
+    if (isNew) {
+      setDirty(true);
+      updateEvalFreshness();
+      notice(`「${savedExp.title}」已存入公共经历库并自动勾选，可生成简历或保存草稿。`);
+      return;
+    }
+    const existingRef = workspace.refs.find(item => item.experience_id === savedExp.id);
+    if (existingRef && syncToWorkspace) {
+      const synced = await api(`/api/workspaces/${id}/refs/${savedExp.id}/sync`, {expected_updated_at: workspace.updated_at});
+      workspace.updated_at = synced.updated_at;
+      workspace.refs = synced.refs;
+      showReferences();
+      renderAgentEvalPanel();
+      updateEvalFreshness();
+      notice(`「${savedExp.title}」已更新至 v${savedExp.version} 并同步到当前岗位引用。`);
+      return;
+    }
+    if (existingRef) {
+      existingRef.current_version = savedExp.version;
+      existingRef.stale = savedExp.version > existingRef.referenced_version;
+      showReferences();
+      renderAgentEvalPanel();
+      updateEvalFreshness();
+      notice(`「${savedExp.title}」已更新至公共库 v${savedExp.version}；当前岗位保留原引用版本。`);
+      return;
+    }
+    updateEvalFreshness();
+    notice(`「${savedExp.title}」已更新至公共库 v${savedExp.version}。`);
+  }
+  function openWorkspaceExperienceUpdate(experienceId, gapHint = "") {
+    if (!editable || !openExperienceDialog) return;
+    action(async () => {
+      const latest = await api(`/api/experiences/${experienceId}`, undefined, "GET");
+      const ref = workspace.refs.find(item => item.experience_id === Number(experienceId));
+      openExperienceDialog({
+        experience: latest,
+        mode: "incremental",
+        fromWorkspace: true,
+        isExistingWorkspaceRef: Boolean(ref),
+        referencedVersion: ref?.referenced_version || null,
+        gapHint,
+        onSaved: handleWorkspaceExperienceSaved,
+      });
+    });
+  }
+  $("#workspace-new-experience")?.addEventListener("click", () => {
+    openExperienceDialog?.({
+      mode: "narrative",
+      fromWorkspace: true,
+      onSaved: handleWorkspaceExperienceSaved,
+    });
+  });
+
   showReferences();
   renderAgentEvalPanel();
 

@@ -504,6 +504,9 @@ label.search input {
   width: fit-content;
   margin: 14px auto 0;
 }
+.empty-actions {
+  justify-content: center;
+}
 .empty.compact {
   padding: 28px 20px;
   color: var(--muted);
@@ -538,7 +541,8 @@ label.search input {
   gap: 16px;
   margin-bottom: 4px;
 }
-.experience-top > .button {
+.experience-top > .button,
+.experience-card-actions {
   flex-shrink: 0;
 }
 .experience-title {
@@ -1333,10 +1337,58 @@ textarea.markdown-input {
   padding-top: 20px;
   border-top: 1px solid var(--line);
 }
-.settings-section h3, .materials-box h3, .followup-panel h3 {
+.settings-section h3, .materials-box h3, .narrative-box h3, .followup-panel h3 {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
+}
+.intake-mode-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--soft);
+}
+.narrative-box {
+  margin-top: 18px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #FAFAF8;
+}
+.narrative-box .form-hint {
+  margin-top: 6px;
+}
+#experience-narrative {
+  margin-top: 10px;
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+.narrative-actions {
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+.workspace-exp-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+.dialog-sync-option {
+  margin: 14px 0 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--soft);
+  font-size: 12px;
+  font-weight: 400;
+}
+.gap-update-btn {
+  margin-top: 2px;
+  color: var(--amber);
+  font-weight: 500;
 }
 .settings-grid {
   display: grid;

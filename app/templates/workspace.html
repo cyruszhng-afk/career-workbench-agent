@@ -107,7 +107,11 @@
           {% endfor %}
           {% if not experiences | rejectattr('archived_at') | list and not selected_ids %}<p class="muted">还没有可用经历。</p>{% endif %}
         </div>
-        <a class="text-link" href="/experiences">管理公共经历 →</a>
+        <div class="workspace-exp-links">
+          <button type="button" class="text-button" id="workspace-new-experience">＋ 自述新增经历</button>
+          <span class="separator">·</span>
+          <a class="text-link" href="/experiences">管理公共经历 →</a>
+        </div>
         {% endif %}
         <div id="reference-cards"></div>
       </div>
@@ -158,3 +162,4 @@
 </div>
 <div id="workspace-data" hidden>{{ workspace | tojson }}</div>
 {% endblock %}
+{% block dialogs %}{% if editable %}{% include "_experience_dialog.html" %}{% endif %}{% endblock %}

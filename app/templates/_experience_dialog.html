@@ -1,0 +1,71 @@
+<dialog id="experience-dialog" class="wide-dialog" aria-labelledby="experience-dialog-title">
+  <form id="experience-form">
+    <div class="dialog-heading">
+      <h2 id="experience-dialog-title">新增经历</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭">×</button>
+    </div>
+    <div id="experience-gap-context" class="banner" hidden>
+      <strong>岗位补充提示</strong>
+      <span id="experience-gap-context-text"></span>
+    </div>
+    <div class="intake-mode-tabs" role="group" aria-label="经历录入与更新方式">
+      <button type="button" class="mode-tab selected" data-intake-tab="narrative" id="intake-tab-narrative" aria-pressed="true">打字自述录入</button>
+      <button type="button" class="mode-tab" data-intake-tab="materials" id="intake-tab-materials" aria-pressed="false">挂载原始材料</button>
+    </div>
+    <div class="form-grid">
+      <label>经历名称<input name="title" required maxlength="200" placeholder="例如：校园数据分析项目（自述提炼时可先留空，由 AI 拟定）"></label>
+      <label>经历分类<select name="category">{% for c in categories %}<option>{{ c }}</option>{% endfor %}</select></label>
+    </div>
+    <section id="narrative-intake-box" class="narrative-box" aria-labelledby="narrative-box-title">
+      <div class="section-tools">
+        <h3 id="narrative-box-title">个人自述讲述</h3>
+        <span id="narrative-mode-badge" class="badge">无需按格式填写</span>
+      </div>
+      <p id="narrative-box-hint" class="form-hint">像平时跟人介绍一样直接打字讲述即可：当时做什么事、你具体负责哪部分、用了什么工具或方法、最后做出了什么交付物或效果。</p>
+      <textarea id="experience-narrative" rows="5" maxlength="30000" aria-labelledby="narrative-box-title" placeholder="例如：去年暑假我在某电商平台做内容标注实习生，主要评估大模型生成的商品图、短视频和文案。两个月大概处理了三千多条数据，把常见的物体变形、常识错误归纳成结构化报告反馈给算法团队优化 Prompt……"></textarea>
+      <div class="compact-actions narrative-actions">
+        <button type="button" class="button small" id="narrative-to-draft-btn">不调 AI，直接转入正文手改</button>
+        <button type="button" class="button small primary" id="run-narrative-intake-btn">AI 从自述提炼 STAR</button>
+      </div>
+    </section>
+    <section id="materials-intake-box" class="materials-box" aria-labelledby="materials-title" hidden>
+      <div class="section-tools"><h3 id="materials-title">原始材料</h3><div class="compact-actions">
+        <button type="button" class="button small" id="upload-material-btn">+ 上传代码 / 论文 / 文档</button>
+        <button type="button" class="button small" id="paste-material-btn" aria-expanded="false" aria-controls="paste-material-panel">+ 粘贴材料片段</button>
+      </div></div>
+      <input type="file" id="material-file-input" accept=".md,.txt,.py,.js,.ts,.sql,.json,.csv,.tex,.yaml,.yml,.html,.docx,.pdf" multiple hidden>
+      <ul id="attached-materials-list" class="material-list" aria-label="已挂载材料"></ul>
+      <div id="paste-material-panel" hidden>
+        <label>材料名称<input id="pasted-material-name" maxlength="255" placeholder="例如：实验手记"></label>
+        <label>材料内容<textarea id="pasted-material-text" rows="4" maxlength="200000" placeholder="粘贴代码、笔记或论文中的相关文字"></textarea></label>
+        <div class="compact-actions"><button type="button" class="button small" id="save-pasted-material-btn">添加片段</button></div>
+      </div>
+      <p class="form-hint">单文件最多 50 MB、提取文本最多 20 万字符。采编每份取前 15,000 字符，总计最多 60,000 字符；扫描 PDF 需先转文字。材料关联随经历一起保存。</p>
+    </section>
+    <div class="section-tools editor-tools">
+      <label for="experience-markdown"><span id="experience-markdown-label">经历正文</span> <span class="optional">Markdown · STAR</span></label>
+      <div class="compact-actions"><input type="text" id="intake-instruction" class="inline-command-input" aria-label="经历整理指令" maxlength="500" placeholder="整理指令（可选，如：突出模型改进与实验指标，压缩背景）"><button type="button" class="button small" id="run-intake-btn">AI 从材料/草稿梳理 STAR</button><button type="button" class="button small" id="undo-intake-btn" hidden>撤回 AI 改写</button></div>
+    </div>
+    <textarea id="experience-markdown" name="content_markdown" class="markdown-input" rows="13" required maxlength="50000"></textarea>
+    <section id="intake-followup-panel" class="followup-panel" aria-labelledby="followup-title" hidden>
+      <h3 id="followup-title">待补充的事实</h3>
+      <p id="intake-completeness-note" class="small"></p>
+      <div id="intake-questions"></div>
+      <div class="compact-actions followup-actions"><button type="button" class="button small" id="dismiss-intake-followup-btn">暂不补充，直接收起</button><button type="button" class="button small primary" id="apply-followup-btn">将补充细节融入正文</button></div>
+    </section>
+    <details id="experience-preview-details">
+      <summary>预览正文</summary>
+      <div id="experience-preview" class="prose"></div>
+    </details>
+    <label id="workspace-sync-option" class="checkbox-row dialog-sync-option" hidden>
+      <input type="checkbox" id="sync-after-save-toggle" checked>
+      <span id="sync-after-save-label">保存后立即同步到当前岗位引用（保留右侧已编辑的简历正文）</span>
+    </label>
+    <p id="experience-version-hint" class="form-hint">修改正文或材料关联后版本号 +1；岗位会收到更新提醒，已有简历不会自动改写。</p>
+    <p class="form-error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" class="button" data-close>取消</button>
+      <button type="submit" class="button primary" id="save-experience-submit">保存经历</button>
+    </div>
+  </form>
+</dialog>

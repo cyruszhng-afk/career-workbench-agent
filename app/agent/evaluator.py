@@ -524,7 +524,15 @@ def evaluate_resume(
             "info",
             "表达含金量",
             f"仅 {bold_bullets}/{len(bullets)} 条要点有加粗锚点，扫读重点不明显。",
-            "使用「句首小标题自动加粗」或智能亮点胶囊，突出核心动作、技术与关键数字，避免整句加粗。",
+            "使用「句首小标题自动加粗」突出每条 4～8 字核心小标题，避免整句加粗。",
+        )
+    overbold_bullets = sum(len(re.findall(r"\*\*[^*\n]+\*\*", bullet)) > 3 for bullet in bullets)
+    if overbold_bullets:
+        issue(
+            "info",
+            "表达含金量",
+            f"有 {overbold_bullets} 条要点单条加粗超过 3 处，视觉重点过于分散。",
+            "建议仅保留句首 4～8 字小标题加粗（句中最多点缀 1 处核心量化结果），去掉普通技术词的零碎加粗。",
         )
     quantified = sum(bool(quantitative_tokens(bullet)) for bullet in bullets)
     if not bullets:

@@ -55,6 +55,9 @@ class ExperienceIntakeOutput(Contract):
         return value
 
 
+IntakeMode = Literal["standard", "narrative", "incremental"]
+
+
 class MaterialContext(Contract):
     id: int
     filename: str
@@ -66,6 +69,8 @@ class IntakeContext(Contract):
     title: str
     category: str
     draft_markdown: str
+    narrative_text: str = ""
+    intake_mode: IntakeMode = "standard"
     materials: list[MaterialContext]
     supplementary_answers: list[SupplementaryAnswer]
     writing_rules: str
