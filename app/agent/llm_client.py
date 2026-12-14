@@ -11,6 +11,7 @@ import urllib.request
 from pydantic import ValidationError
 
 from app.agent.evaluator import sanitize_markdown_formatting, verify_tailoring_guardrails
+from app.agent.harness import ToolCallUnsupportedError, run_agent_loop
 from app.agent.schemas import ExperienceIntakeOutput, ResumeTailoringOutput, SkillGapItem
 from app.services import UserError
 
@@ -57,14 +58,48 @@ class LLMClient:
         self.base_url = validate_base_url(base_url)
         self.api_key = api_key
         self.model = model
+        self.last_trace: dict | None = None
+        self._agent_config: dict | None = None
 
-    def complete(self, messages, *, json_mode=False):
+    def configure_agent(
+        self,
+        *,
+        tools=None,
+        max_steps: int = 6,
+        kind: str = "tailor",
+        context_audit: dict | None = None,
+        on_event=None,
+        material_index=None,
+    ):
+        self._agent_config = {
+            "tools": tools,
+            "max_steps": max_steps,
+            "kind": kind,
+            "context_audit": context_audit,
+            "on_event": on_event,
+            "material_index": material_index,
+        }
+
+    def complete(
+        self,
+        messages,
+        *,
+        json_mode=False,
+        tools=None,
+        tool_choice=None,
+        return_message=False,
+    ):
+        use_tools = bool(tools) and tool_choice != "none"
         payload = {
             "model": self.model,
             "messages": messages,
-            "max_tokens": 6000 if json_mode else 16,
+            "max_tokens": 6000 if (json_mode or use_tools or return_message) else 16,
         }
-        if json_mode:
+        if use_tools:
+            payload["tools"] = tools
+            if tool_choice is not None:
+                payload["tool_choice"] = tool_choice
+        elif json_mode:
             payload["response_format"] = {"type": "json_object"}
         request = urllib.request.Request(
             self.base_url + "/chat/completions",
@@ -78,10 +113,22 @@ class LLMClient:
             if len(body) > MAX_RESPONSE_BYTES:
                 raise UserError("模型响应过长，请缩减材料后重试。", 502)
             result = json.loads(body)
-            text = result["choices"][0]["message"]["content"]
-            if not isinstance(text, str) or not text.strip():
+            message = result["choices"][0]["message"]
+            content = message.get("content")
+            tool_calls = message.get("tool_calls") or []
+            if return_message:
+                has_text = isinstance(content, str) and bool(content.strip())
+                has_calls = isinstance(tool_calls, list) and bool(tool_calls)
+                if not has_text and not has_calls:
+                    raise ValueError
+                return {
+                    "role": "assistant",
+                    "content": content if isinstance(content, str) else "",
+                    "tool_calls": tool_calls if isinstance(tool_calls, list) else [],
+                }
+            if not isinstance(content, str) or not content.strip():
                 raise ValueError
-            return text
+            return content
         except urllib.error.HTTPError as exc:
             messages = {
                 400: "模型接口不接受本次请求，请检查 JSON 模式支持情况，并尝试缩减材料。",
@@ -91,6 +138,8 @@ class LLMClient:
                 429: "模型接口额度不足或请求过多，请检查账户后重试。",
             }
             exc.close()
+            if exc.code == 400 and use_tools:
+                raise ToolCallUnsupportedError(messages[400], 502) from None
             raise UserError(
                 messages.get(exc.code, "模型接口请求失败，请检查接口配置后重试。"), 502
             ) from None
@@ -130,58 +179,55 @@ class LLMClient:
                 )
 
     def generate_guarded(self, messages, output_model, valid_facts):
-        """One generation plus at most two reflection attempts. Never persist failures."""
-        conversation = [dict(message) for message in messages]
-        for attempt in range(3):
-            text = self.complete(conversation, json_mode=True)
-            cleaned = re.sub(
-                r"^```(?:json)?\s*\n?(.*?)\n?```\s*$", r"\1", text.strip(), flags=re.DOTALL
-            )
-            try:
-                output = output_model.model_validate_json(cleaned)
-                if isinstance(output, ResumeTailoringOutput):
-                    output.full_resume_markdown = sanitize_markdown_formatting(
-                        output.full_resume_markdown
-                    )
-                    sections = output.tailored_experiences
-                    if not output.skill_gaps:
-                        output.skill_gaps = [
-                            SkillGapItem(
-                                missing_skill=gap.requirement[:200],
-                                jd_requirement=gap.requirement,
-                                transferable_hint=gap.action_hint
-                                or "核对真实的可迁移经验，面试时如实说明。",
-                            )
-                            for gap in output.jd_gap_matrix
-                            if gap.status == "true_gap"
-                        ]
-                else:
-                    output.markdown_block = sanitize_markdown_formatting(output.markdown_block)
-                    sections = [output]
-                for section in sections:
-                    for bullet in section.bullets:
-                        bullet.bullet_text = sanitize_markdown_formatting(bullet.bullet_text)
-                errors = verify_tailoring_guardrails(output, valid_facts)
-                if not errors:
-                    return output
-            except ValidationError as exc:
-                errors = [f"{e['loc']}: {e['type']}" for e in exc.errors()][:30]
-            if attempt == 2:
-                raise UserError(
-                    "模型经两次修正仍未通过结构或事实引用校验。正文未修改，请重试或调整指令。", 502
+        """Bounded tool-calling loop plus mandatory server-side Hard Gate (<=2 repair retries)."""
+        config = self._agent_config or {}
+        self._agent_config = None
+
+        def transform(output):
+            if isinstance(output, ResumeTailoringOutput):
+                output.full_resume_markdown = sanitize_markdown_formatting(
+                    output.full_resume_markdown
                 )
-            conversation.extend(
-                [
-                    {"role": "assistant", "content": text[:100000]},
-                    {
-                        "role": "user",
-                        "content": "前置校验失败："
-                        + json.dumps(errors, ensure_ascii=False)
-                        + "。请遵守系统 Schema 和 allowed_facts，修正后返回完整 JSON。"
-                        "事实编号只能出现在结构化引用中，正文须与要点一致，不得补造事实。",
-                    },
-                ]
-            )
+                sections = output.tailored_experiences
+                if not output.skill_gaps:
+                    output.skill_gaps = [
+                        SkillGapItem(
+                            missing_skill=gap.requirement[:200],
+                            jd_requirement=gap.requirement,
+                            transferable_hint=gap.action_hint
+                            or "核对真实的可迁移经验，面试时如实说明。",
+                        )
+                        for gap in output.jd_gap_matrix
+                        if gap.status == "true_gap"
+                    ]
+            else:
+                output.markdown_block = sanitize_markdown_formatting(output.markdown_block)
+                sections = [output]
+            for section in sections:
+                for bullet in section.bullets:
+                    bullet.bullet_text = sanitize_markdown_formatting(bullet.bullet_text)
+            return output
+
+        output, _trace = run_agent_loop(
+            llm=self,
+            messages=messages,
+            output_model=output_model,
+            hard_gate_validator=lambda out: verify_tailoring_guardrails(out, valid_facts),
+            post_parse_transform=transform,
+            tools=config.get("tools"),
+            max_steps=config.get("max_steps", 6),
+            kind=config.get("kind", "tailor"),
+            context_audit=config.get("context_audit"),
+            on_event=config.get("on_event"),
+            material_index=config.get("material_index"),
+            hard_gate_checks=[
+                "Pydantic 严格 Schema 契约",
+                "Markdown 粗体格式自愈",
+                "事实编号归属与无泄漏校验",
+                "正文要点一致性与缝合句拦截",
+            ],
+        )
+        return output
 
 
 def test_connection(base_url, api_key, model):

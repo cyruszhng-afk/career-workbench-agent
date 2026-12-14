@@ -42,10 +42,48 @@ async function api(url, data, method = "POST") {
   return response.json();
 }
 
+async function streamApi(url, data, onEvent) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {"Content-Type": "application/json", "Accept": "application/x-ndjson"},
+    body: JSON.stringify(data),
+  });
+  if (!response.ok) {
+    let message = "操作没有完成，请稍后重试。";
+    try { message = (await response.json()).detail || message; } catch { /* Keep fallback. */ }
+    throw new Error(typeof message === "string" ? message : "请检查输入内容。");
+  }
+  const contentType = response.headers.get("Content-Type") || "";
+  if (!contentType.includes("ndjson") || !response.body) return response.json();
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let finalResult = null;
+  function handleLine(raw) {
+    const line = raw.trim();
+    if (!line) return;
+    const event = JSON.parse(line);
+    if (event.type === "error") throw new Error(event.detail || "操作没有完成，请稍后重试。");
+    if (event.type === "result") finalResult = event.data;
+    else if (onEvent) onEvent(event);
+  }
+  while (true) {
+    const {value, done} = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, {stream: true});
+    const lines = buffer.split("\n");
+    buffer = lines.pop() || "";
+    lines.forEach(handleLine);
+  }
+  if (buffer.trim()) handleLine(buffer);
+  if (finalResult === null) throw new Error("流式响应意外中断，请重试。");
+  return finalResult;
+}
+
 async function action(callback, form = null, errorTarget = null) {
   if (busy) return;
   busy = true;
-  const controls = $$("button, input, textarea, select").filter(el => !el.disabled);
+  const controls = $$("button, input, textarea, select").filter(el => !el.disabled && !el.hasAttribute("data-always-enabled"));
   controls.forEach(el => { el.disabled = true; });
   const error = errorTarget || (form && $(".form-error", form));
   if (error) error.hidden = true;
@@ -1113,18 +1151,21 @@ if ($("#workspace-data")) {
         run.addEventListener("click", () => action(async () => {
           if (!$$('[name=experience_ids]:checked').some(el => Number(el.value) === ref.experience_id)) throw new Error("这段经历已取消勾选，请先重新勾选或保存草稿。");
           run.textContent = "正在重写…";
+          startLiveTrace("rewrite", "单段局部重写", 4);
           try {
-            const output = await api(`/api/agent/workspaces/${id}/refs/${ref.experience_id}/rewrite`, {
+            const output = await streamApi(`/api/agent/workspaces/${id}/refs/${ref.experience_id}/rewrite?stream=1`, {
               jd_text: $("#jd-text").value, user_instruction: input.value.trim(), layout_density: layoutDensity,
-            });
-            workspace.agent_state ||= {};
+            }, handleLiveTraceEvent);
+            const rewriteResult = output.rewrite || output;
+            workspace.agent_state = output.agent_state || workspace.agent_state || {};
             workspace.agent_state.section_rewrites ||= {};
             workspace.agent_state.section_rewrites[String(ref.experience_id)] = {
-              ...output, source_experience: ref.experience, jd_text: $("#jd-text").value,
+              ...rewriteResult, source_experience: ref.experience, jd_text: $("#jd-text").value,
             };
-            renderRewrite(card, ref, output);
+            renderRewrite(card, ref, rewriteResult);
             renderAgentEvalPanel();
-          } finally { run.textContent = "确认重写"; }
+            renderTraceDock();
+          } finally { finishLiveTrace(); run.textContent = "确认重写"; }
         }));
         box.append(input, run);
         card.append(box);
@@ -1221,8 +1262,461 @@ if ($("#workspace-data")) {
     });
   });
 
+  let liveTrace = null;
+  let selectedTraceRunId = null;
+  const phaseLabels = {
+    context: "上下文隔离",
+    thought: "推理摘要",
+    tool_call: "工具调用",
+    nudge: "策略护栏",
+    fallback: "兼容降级",
+    hard_gate: "Hard Gate",
+  };
+  function renderTracePips(current, max) {
+    const pips = $("#trace-pill-pips");
+    if (!pips) return;
+    pips.replaceChildren();
+    const total = Math.max(1, Math.min(8, Number(max) || 0));
+    if (!max) return;
+    for (let index = 1; index <= total; index++) {
+      pips.append(node("span", "", `trace-pip${index <= current ? " filled" : ""}`));
+    }
+  }
+  function startLiveTrace(kind, kindLabel, maxSteps) {
+    liveTrace = {
+      run_id: "live",
+      kind,
+      kind_label: kindLabel,
+      model: "",
+      duration_ms: 0,
+      max_steps: maxSteps,
+      steps_used: 1,
+      tool_calls_count: 0,
+      tool_protocol_fallback: false,
+      running: true,
+      progress_label: `${kindLabel}：准备上下文…`,
+      context_audit: {},
+      hard_gate: null,
+      steps: [],
+    };
+    selectedTraceRunId = "live";
+    renderTraceDock();
+  }
+  function handleLiveTraceEvent(event) {
+    if (!liveTrace) return;
+    if (event.progress) {
+      liveTrace.steps_used = event.progress.current || liveTrace.steps_used;
+      liveTrace.max_steps = event.progress.max || liveTrace.max_steps;
+      if (event.progress.label) liveTrace.progress_label = event.progress.label;
+    }
+    if (event.type === "step" && event.trace_step) {
+      liveTrace.steps.push(event.trace_step);
+      if (event.trace_step.phase === "tool_call") liveTrace.tool_calls_count += 1;
+    }
+    renderTraceDock();
+  }
+  function finishLiveTrace() {
+    liveTrace = null;
+    selectedTraceRunId = workspace.agent_state?.agent_traces?.[0]?.run_id || null;
+    renderTraceDock();
+  }
+  function renderTraceDock() {
+    const dock = $("#agent-trace-dock");
+    if (!dock) return;
+    const savedTraces = Array.isArray(workspace.agent_state?.agent_traces) ? workspace.agent_state.agent_traces : [];
+    const allTraces = liveTrace ? [liveTrace, ...savedTraces] : savedTraces;
+    const active = allTraces.find(item => item.run_id === selectedTraceRunId) || allTraces[0] || null;
+    if (active) selectedTraceRunId = active.run_id;
+
+    const pill = $("#trace-pill-btn");
+    const dot = $("#trace-pill-dot");
+    const label = $("#trace-pill-label");
+    if (liveTrace) {
+      dot.className = "trace-dot running";
+      pill.dataset.state = "running";
+      label.textContent = `${liveTrace.steps_used}/${liveTrace.max_steps} ${liveTrace.progress_label}`;
+      renderTracePips(liveTrace.steps_used, liveTrace.max_steps);
+    } else if (active) {
+      const gate = active.hard_gate || {};
+      const gateText = gate.passed ? (gate.repaired ? "门禁修正后通过" : "Hard Gate 通过") : "Hard Gate 拦截";
+      dot.className = `trace-dot ${gate.passed ? (gate.repaired ? "warn" : "ok") : "error"}`;
+      pill.dataset.state = gate.passed ? "ok" : "error";
+      label.textContent = `Agent 轨迹 · ${active.kind_label} · ${active.steps_used}/${active.max_steps} 步 · ${gateText}`;
+      renderTracePips(active.steps_used, active.max_steps);
+    } else {
+      dot.className = "trace-dot idle";
+      pill.dataset.state = "idle";
+      label.textContent = "Agent 轨迹 · 暂无运行记录";
+      renderTracePips(0, 0);
+    }
+
+    const tabs = $("#trace-run-tabs");
+    tabs.replaceChildren();
+    tabs.hidden = allTraces.length <= 1;
+    allTraces.forEach(item => {
+      const tab = node("button", `${item.running ? "进行中 · " : ""}${item.kind_label} (${item.steps_used}/${item.max_steps})`, `trace-run-tab${item.run_id === active?.run_id ? " selected" : ""}`);
+      tab.type = "button";
+      tab.dataset.alwaysEnabled = "";
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-selected", String(item.run_id === active?.run_id));
+      tab.addEventListener("click", () => {
+        selectedTraceRunId = item.run_id;
+        renderTraceDock();
+      });
+      tabs.append(tab);
+    });
+
+    const body = $("#trace-drawer-body");
+    body.replaceChildren();
+    if (!active) {
+      body.append(node("p", "发起一次「AI 深挖诊断」「AI 生成 / 微调简历」或「AI 重写此段」后，这里会记录完整的检索、工具自检、上下文裁剪与 Hard Gate 门禁轨迹。", "form-hint"));
+      return;
+    }
+
+    const summary = node("div", "", "trace-summary-grid");
+    const gate = active.hard_gate;
+    const gateLabel = active.running ? "执行中…" : (gate?.passed ? (gate.repaired ? "门禁修正后通过" : "Hard Gate 通过") : "Hard Gate 拦截");
+    const gateTone = active.running ? "amber" : (gate?.passed ? (gate.repaired ? "amber" : "green") : "");
+    const metrics = [
+      ["任务类型", active.kind_label],
+      ["步数预算", `${active.steps_used} / ${active.max_steps} max_steps`],
+      ["工具调用", `${active.tool_calls_count || 0} 次`],
+      ["耗时", active.running ? "流式推送中" : `${active.duration_ms} ms`],
+    ];
+    metrics.forEach(([k, v]) => {
+      const cell = node("div", "", "trace-metric");
+      cell.append(node("span", k, "muted small"), node("strong", v));
+      summary.append(cell);
+    });
+    const gateRow = node("div", "", "trace-gate-banner");
+    gateRow.append(node("span", gateLabel, `badge ${gateTone}`), node("span", active.model ? `模型：${active.model}` : "实时轨迹流", "muted small"));
+    body.append(gateRow, summary);
+
+    const audit = active.context_audit || {};
+    if (Object.keys(audit).length) {
+      const auditBox = node("section", "", "trace-audit-box");
+      auditBox.append(node("h3", "上下文裁剪与安全隔离"));
+      const items = node("ul", "", "trace-audit-list");
+      items.append(node("li", `作用域：仅当前岗位 #${audit.workspace_id || id} · 已选经历 ${audit.selected_experience_count ?? 0} 段 / 物理排除未选经历 ${audit.excluded_experience_count ?? 0} 段`));
+      if (audit.available_material_count > 0) {
+        const retrieved = audit.retrieved_chars || 0;
+        const savedText = audit.saved_ratio_pct !== undefined ? `（节省 ${audit.saved_ratio_pct}% 原始上下文）` : "（按需分块检索，不盲灌）";
+        items.append(node("li", `原始材料裁剪：挂载 ${audit.available_material_count} 份共 ${(audit.total_raw_material_chars || 0).toLocaleString("zh-CN")} 字 → 实际检索注入 ${retrieved.toLocaleString("zh-CN")} 字${savedText}`));
+      } else {
+        items.append(node("li", "原始材料：未向 Prompt 灌入原始附件正文，仅注入原子事实索引。"));
+      }
+      if (audit.layout_density) items.append(node("li", `排版密度预算：${audit.layout_density} · 凭据隔离：API Key 零暴露`));
+      else items.append(node("li", "凭据隔离：API Key 仅驻留系统钥匙串，未进入上下文或日志。"));
+      auditBox.append(items);
+      body.append(auditBox);
+    }
+
+    const timeline = node("ol", "", "trace-timeline");
+    (active.steps || []).forEach(step => {
+      const li = node("li", "", `trace-step status-${step.status || "ok"}`);
+      const top = node("div", "", "trace-step-top");
+      top.append(
+        node("span", phaseLabels[step.phase] || step.phase, `trace-phase phase-${step.phase}`),
+        node("strong", step.title),
+        step.duration_ms ? node("span", `${step.duration_ms} ms`, "mono muted trace-step-ms") : node("span", ""),
+      );
+      li.append(top, node("p", step.summary, "trace-step-summary"));
+      if (step.args_preview || step.result_preview) {
+        const details = document.createElement("details");
+        details.className = "trace-io";
+        details.append(node("summary", "展开入参 / 返回摘要"));
+        if (step.args_preview) {
+          details.append(node("span", "入参 Arguments", "small muted"));
+          details.append(node("pre", JSON.stringify(step.args_preview, null, 2)));
+        }
+        if (step.result_preview) {
+          details.append(node("span", "返回 Observation", "small muted"));
+          details.append(node("pre", JSON.stringify(step.result_preview, null, 2)));
+        }
+        li.append(details);
+      }
+      timeline.append(li);
+    });
+    if (active.running) {
+      const pending = node("li", "", "trace-step status-running");
+      pending.append(node("strong", active.progress_label));
+      timeline.append(pending);
+    }
+    body.append(timeline);
+  }
+
+  $("#trace-pill-btn")?.addEventListener("click", () => {
+    const drawer = $("#trace-drawer");
+    drawer.hidden = !drawer.hidden;
+    $("#trace-pill-btn").setAttribute("aria-expanded", String(!drawer.hidden));
+  });
+  $("#trace-close-btn")?.addEventListener("click", () => {
+    $("#trace-drawer").hidden = true;
+    $("#trace-pill-btn").setAttribute("aria-expanded", "false");
+  });
+
+  function renderDiscoveryPanel() {
+    const panel = $("#discovery-panel");
+    const body = $("#discovery-body");
+    if (!panel || !body) return;
+    const state = workspace.agent_state?.discovery_state;
+    if (!state || !state.fit_summary) {
+      panel.hidden = true;
+      return;
+    }
+    panel.hidden = false;
+    const badge = $("#discovery-status-badge");
+    const statusMap = {
+      pending: ["待确认（1 轮熔断）", "amber"],
+      completed: ["已写回并同步 · 追问已熔断收口", "green"],
+      skipped: ["已跳过补充", ""],
+    };
+    const [badgeText, badgeTone] = statusMap[state.status] || ["已完成", "green"];
+    badge.textContent = badgeText;
+    badge.className = `badge ${badgeTone}`;
+
+    body.replaceChildren();
+    body.append(node("p", state.fit_summary, "discovery-summary"));
+    if (state.matched_points?.length) {
+      const tags = node("div", "", "eval-tags discovery-matched");
+      state.matched_points.forEach(point => tags.append(node("span", `✓ ${point}`, "eval-tag")));
+      body.append(tags);
+    }
+
+    if (state.mismatch_warnings?.length) {
+      const section = node("div", "", "discovery-block");
+      section.append(node("h4", "岗位不匹配风险预警（真实缺口 · 不诱导编造）"));
+      state.mismatch_warnings.forEach(warn => {
+        const card = node("article", "", "mismatch-card");
+        card.append(node("strong", warn.jd_requirement), node("p", warn.reason));
+        if (warn.mitigation_tip) card.append(node("p", `面试兜底思路：${warn.mitigation_tip}`, "form-hint"));
+        section.append(card);
+      });
+      body.append(section);
+    }
+
+    if (state.status === "completed" && state.applied_summary?.length) {
+      const done = node("div", "", "discovery-done-banner");
+      const summaryText = state.applied_summary.map(item =>
+        `「${item.title}」已升至 v${item.new_version}（+${item.added_count} 条事实${item.synced ? "，已同步至当前岗位" : ""}）`
+      ).join("；");
+      done.append(node("p", summaryText));
+      if (editable) {
+        const regen = node("button", "立即基于新版事实生成简历", "button primary small");
+        regen.type = "button";
+        regen.addEventListener("click", () => runTailor());
+        done.append(regen);
+      }
+      body.append(done);
+      return;
+    }
+
+    if (state.mined_facts?.length) {
+      const section = node("div", "", "discovery-block");
+      section.append(node("h4", `从原始材料自动挖出 ${state.mined_facts.length} 条可补充证据（勾选即采纳写回经历）`));
+      state.mined_facts.forEach((fact, index) => {
+        const card = node("article", "", "mined-fact-card");
+        const checkRow = node("label", "", "checkbox-row mined-check");
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.checked = true;
+        box.disabled = !editable || state.status !== "pending";
+        box.dataset.minedIndex = String(index);
+        const titleWrap = node("span", "");
+        titleWrap.append(
+          node("strong", `${fact.jd_requirement} · 写回「${fact.experience_title}」`),
+          node("small", `来源材料：${fact.material_filename}`),
+        );
+        checkRow.append(box, titleWrap);
+        const editorInput = document.createElement("textarea");
+        editorInput.rows = 2;
+        editorInput.value = fact.proposed_fact;
+        editorInput.disabled = !editable || state.status !== "pending";
+        editorInput.dataset.minedText = String(index);
+        editorInput.setAttribute("aria-label", `可补充证据 ${index + 1}`);
+        const quote = node("p", `原文摘录：“${fact.evidence_quote}”`, "form-hint mined-quote");
+        card.append(checkRow, editorInput, quote);
+        section.append(card);
+      });
+      body.append(section);
+    }
+
+    if (state.interview_questions?.length && state.status === "pending") {
+      const section = node("div", "", "discovery-block");
+      section.append(node("h4", `定向补充追问（仅此 1 轮 · 共 ${state.interview_questions.length} 题）`));
+      state.interview_questions.forEach((question, qIndex) => {
+        const card = node("article", "", "interview-q-card");
+        card.dataset.questionIndex = String(qIndex);
+        card.append(
+          node("span", `${question.jd_requirement} · 关联「${question.experience_title}」`, "gap-badge expression"),
+          node("p", `${qIndex + 1}. ${question.question}`, "interview-q-text"),
+        );
+        const optWrap = node("div", "", "interview-options");
+        question.options.forEach((opt, optIndex) => {
+          const isOptOut = /未涉及|无此项|暂无/.test(opt);
+          const row = node("label", "", `checkbox-row interview-option${isOptOut ? " opt-out" : ""}`);
+          const input = document.createElement("input");
+          input.type = question.allow_multiple ? "checkbox" : "radio";
+          input.name = `discovery-q-${qIndex}`;
+          input.value = opt;
+          input.dataset.optOut = isOptOut ? "true" : "false";
+          input.disabled = !editable;
+          input.addEventListener("change", () => {
+            if (!input.checked) return;
+            const siblings = $$(`[name="discovery-q-${qIndex}"]`, card);
+            if (isOptOut) siblings.forEach(s => { if (s !== input) s.checked = false; });
+            else siblings.forEach(s => { if (s.dataset.optOut === "true") s.checked = false; });
+          });
+          row.append(input, node("span", opt));
+          optWrap.append(row);
+        });
+        const extra = document.createElement("input");
+        extra.type = "text";
+        extra.maxLength = 1000;
+        extra.disabled = !editable;
+        extra.placeholder = question.input_placeholder || "补充具体工具、指标或细节（可选）";
+        extra.dataset.questionExtra = String(qIndex);
+        extra.setAttribute("aria-label", `第 ${qIndex + 1} 题补充细节`);
+        card.append(optWrap, extra);
+        section.append(card);
+      });
+      body.append(section);
+    }
+
+    if (editable && state.status === "pending") {
+      const actions = node("div", "", "compact-actions discovery-actions");
+      const skipBtn = node("button", "跳过补充，直接生成简历", "button small");
+      skipBtn.type = "button";
+      skipBtn.id = "discovery-skip-tailor-btn";
+      skipBtn.addEventListener("click", () => applyDiscoveryAnswers({skip: true, thenTailor: true}));
+      const applyBtn = node("button", "确认写回经历并同步", "button small");
+      applyBtn.type = "button";
+      applyBtn.id = "discovery-apply-btn";
+      applyBtn.addEventListener("click", () => applyDiscoveryAnswers({skip: false, thenTailor: false}));
+      const applyAndTailorBtn = node("button", "确认写回并立即生成简历", "button primary small");
+      applyAndTailorBtn.type = "button";
+      applyAndTailorBtn.id = "discovery-apply-tailor-btn";
+      applyAndTailorBtn.addEventListener("click", () => applyDiscoveryAnswers({skip: false, thenTailor: true}));
+      actions.append(skipBtn, applyBtn, applyAndTailorBtn);
+      body.append(actions);
+    }
+  }
+
+  $("#toggle-discovery-btn")?.addEventListener("click", event => {
+    const body = $("#discovery-body");
+    body.hidden = !body.hidden;
+    event.currentTarget.textContent = body.hidden ? "展开" : "收起";
+    event.currentTarget.setAttribute("aria-expanded", String(!body.hidden));
+  });
+
+  function collectDiscoveryConfirmations() {
+    const state = workspace.agent_state?.discovery_state;
+    const items = [];
+    if (!state) return items;
+    (state.mined_facts || []).forEach((fact, index) => {
+      const box = $(`[data-mined-index="${index}"]`, $("#discovery-body"));
+      const textEl = $(`[data-mined-text="${index}"]`, $("#discovery-body"));
+      if (box?.checked && textEl?.value.trim()) {
+        items.push({
+          experience_id: fact.experience_id,
+          source: "mined_fact",
+          label: `${fact.jd_requirement}（${fact.material_filename}）`,
+          text: textEl.value.trim(),
+        });
+      }
+    });
+    (state.interview_questions || []).forEach((q, qIndex) => {
+      const card = $(`[data-question-index="${qIndex}"]`, $("#discovery-body"));
+      if (!card) return;
+      const checked = $$(`[name="discovery-q-${qIndex}"]:checked`, card);
+      if (checked.some(el => el.dataset.optOut === "true")) return;
+      const selectedLabels = checked.map(el => el.value.trim()).filter(Boolean);
+      const extra = $(`[data-question-extra="${qIndex}"]`, card)?.value.trim() || "";
+      const combined = [...selectedLabels, ...(extra ? [extra] : [])].join("；");
+      if (combined) {
+        items.push({
+          experience_id: q.experience_id,
+          source: "interview_answer",
+          label: q.jd_requirement,
+          text: combined,
+        });
+      }
+    });
+    return items;
+  }
+
+  async function applyDiscoveryAnswers({skip = false, thenTailor = false} = {}) {
+    const items = skip ? [] : collectDiscoveryConfirmations();
+    if (!skip && !items.length) {
+      notice("尚未勾选或填写要补充的事实，可直接点击「跳过补充，直接生成简历」。", true);
+      return;
+    }
+    let appliedOk = false;
+    await action(async () => {
+      const result = await api(`/api/agent/workspaces/${id}/discovery/apply`, {items, skip});
+      if (result.workspace_updated_at) workspace.updated_at = result.workspace_updated_at;
+      if (result.workspace_refs) workspace.refs = result.workspace_refs;
+      workspace.agent_state = result.agent_state || workspace.agent_state;
+      (result.updated_experiences || []).forEach(savedExp => {
+        const checkbox = $(`.experience-picker [name=experience_ids][value="${savedExp.id}"]`);
+        if (checkbox) {
+          checkbox.dataset.version = String(savedExp.version);
+          const text = checkbox.nextElementSibling;
+          if (text) {
+            text.replaceChildren(
+              document.createTextNode(savedExp.title),
+              node("small", `${savedExp.category} · 公共库 v${savedExp.version}`),
+            );
+          }
+        }
+      });
+      showReferences();
+      renderDiscoveryPanel();
+      renderAgentEvalPanel();
+      renderTraceDock();
+      updateEvalFreshness();
+      appliedOk = true;
+      if (!thenTailor) {
+        notice(skip ? "已跳过补充，可直接生成简历。" : "已将确认事实无损写回公共经历库并同步到当前岗位引用。");
+      }
+    });
+    if (appliedOk && thenTailor) runTailor();
+  }
+
+  function runTailor() {
+    if (!editable) return;
+    action(async () => {
+      const button = $("#run-tailor-btn");
+      button.textContent = "正在生成…";
+      $("#studio").setAttribute("aria-busy", "true");
+      startLiveTrace("tailor", "简历定制闭环", 6);
+      try {
+        const selected = $$('[name=experience_ids]:checked').map(el => Number(el.value));
+        const before = editor.value;
+        const result = await streamApi(`/api/agent/workspaces/${id}/tailor?stream=1`, {
+          company: $("#company").value, position: $("#position").value,
+          jd_text: $("#jd-text").value, resume_markdown: editor.value,
+          experience_ids: selected, user_instruction: $("#tailor-instruction").value.trim(),
+          layout_density: layoutDensity, show_photo: photoToggle.checked,
+        }, handleLiveTraceEvent);
+        previousResumeMarkdown = before;
+        setMarkdown(result.tailoring.full_resume_markdown);
+        workspace.agent_state = result.agent_state;
+        showUndo();
+        renderAgentEvalPanel();
+        notice("定制简历已生成，核对后保存草稿。");
+      } finally {
+        finishLiveTrace();
+        button.textContent = "AI 生成 / 微调简历";
+        $("#studio").removeAttribute("aria-busy");
+      }
+    });
+  }
+
   showReferences();
+  renderDiscoveryPanel();
   renderAgentEvalPanel();
+  renderTraceDock();
 
   function setDirty(value) {
     pageDirty = value;
@@ -1672,30 +2166,36 @@ if ($("#workspace-data")) {
     };
   }
   if (editable) {
-    $("#run-tailor-btn").addEventListener("click", () => action(async () => {
-      const button = $("#run-tailor-btn");
-      button.textContent = "正在生成…";
+    $("#run-discover-btn")?.addEventListener("click", () => action(async () => {
+      const button = $("#run-discover-btn");
+      button.textContent = "正在深挖检索…";
       $("#studio").setAttribute("aria-busy", "true");
+      startLiveTrace("discovery", "JD 深挖诊断", 5);
       try {
         const selected = $$('[name=experience_ids]:checked').map(el => Number(el.value));
-        const before = editor.value;
-        const result = await api(`/api/agent/workspaces/${id}/tailor`, {
+        const result = await streamApi(`/api/agent/workspaces/${id}/discover?stream=1`, {
           company: $("#company").value, position: $("#position").value,
-          jd_text: $("#jd-text").value, resume_markdown: editor.value,
-          experience_ids: selected, user_instruction: $("#tailor-instruction").value.trim(),
-          layout_density: layoutDensity,
-        });
-        previousResumeMarkdown = before;
-        setMarkdown(result.tailoring.full_resume_markdown);
+          jd_text: $("#jd-text").value, experience_ids: selected,
+        }, handleLiveTraceEvent);
         workspace.agent_state = result.agent_state;
-        showUndo();
-        renderAgentEvalPanel();
-        notice("定制简历已生成，核对后保存草稿。");
+        $("#discovery-body").hidden = false;
+        $("#toggle-discovery-btn").textContent = "收起";
+        $("#toggle-discovery-btn").setAttribute("aria-expanded", "true");
+        renderDiscoveryPanel();
+        const minedCount = result.discovery?.mined_facts?.length || 0;
+        const qCount = result.discovery?.interview_questions?.length || 0;
+        notice(
+          minedCount || qCount
+            ? `深挖诊断完成：自动挖出 ${minedCount} 条材料证据，生成 ${qCount} 道定向补充问题。`
+            : "深挖诊断完成：现有经历事实已较完整，可直接生成定制简历。",
+        );
       } finally {
-        button.textContent = "AI 生成 / 微调简历";
+        finishLiveTrace();
+        button.textContent = "AI 深挖诊断";
         $("#studio").removeAttribute("aria-busy");
       }
     }));
+    $("#run-tailor-btn").addEventListener("click", () => runTailor());
     $("#undo-tailor-btn").addEventListener("click", () => {
       if (previousResumeMarkdown === null) return;
       setMarkdown(previousResumeMarkdown);

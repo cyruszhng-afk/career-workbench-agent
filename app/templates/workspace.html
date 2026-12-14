@@ -134,10 +134,21 @@
     {% else %}
     <div class="command-bar">
       <input type="text" id="tailor-instruction" aria-label="简历定制或微调指令" maxlength="1000" placeholder="输入定制侧重点或局部修改指令（留空则按 JD 自动生成完整简历）…">
+      <button type="button" class="button small" id="run-discover-btn">AI 深挖诊断</button>
       <button type="button" class="button primary small" id="run-tailor-btn">AI 生成 / 微调简历</button>
       <button type="button" class="button small" id="undo-tailor-btn" hidden>撤回生成前内容</button>
       <button type="button" class="button small" id="run-eval-btn">重新评估</button>
     </div>
+    <section id="discovery-panel" class="discovery-panel" aria-labelledby="discovery-panel-title" hidden>
+      <div class="discovery-heading">
+        <div class="discovery-title-group">
+          <h3 id="discovery-panel-title">岗位深挖诊断与补充访谈</h3>
+          <span id="discovery-status-badge" class="badge"></span>
+        </div>
+        <button type="button" class="text-button" id="toggle-discovery-btn" aria-expanded="true" aria-controls="discovery-body">收起</button>
+      </div>
+      <div id="discovery-body" class="discovery-body"></div>
+    </section>
     <div class="editor-columns">
       <div class="writing-pane">
         <div class="pane-label editor-mode-bar"><span>编辑</span><div class="mode-tabs" role="group" aria-label="简历编辑模式"><button type="button" class="mode-tab selected" data-editor-mode="visual" aria-pressed="true">可视化分块</button><button type="button" class="mode-tab" data-editor-mode="source" aria-pressed="false">Markdown 源码</button></div></div>
@@ -160,6 +171,24 @@
     </div>
   </section>
 </div>
+<aside id="agent-trace-dock" class="trace-dock" aria-label="Agent 思考与工具调用轨迹">
+  <section id="trace-drawer" class="trace-drawer" aria-labelledby="trace-drawer-title" hidden>
+    <div class="trace-drawer-header">
+      <div>
+        <h2 id="trace-drawer-title">Agent 思考与工具调用轨迹</h2>
+        <p id="trace-drawer-subtitle" class="small muted">上下文裁剪、工具调用顺序与服务端 Hard Gate 校验记录</p>
+      </div>
+      <button type="button" class="icon-button" id="trace-close-btn" data-always-enabled aria-label="收起轨迹面板">×</button>
+    </div>
+    <div id="trace-run-tabs" class="trace-run-tabs" role="tablist" aria-label="历史运行记录" hidden></div>
+    <div id="trace-drawer-body" class="trace-drawer-body"></div>
+  </section>
+  <button type="button" id="trace-pill-btn" class="trace-pill" data-always-enabled aria-expanded="false" aria-controls="trace-drawer">
+    <span id="trace-pill-dot" class="trace-dot"></span>
+    <span id="trace-pill-label" class="trace-pill-label">Agent 轨迹 · 暂无记录</span>
+    <span id="trace-pill-pips" class="trace-pips" aria-hidden="true"></span>
+  </button>
+</aside>
 <div id="workspace-data" hidden>{{ workspace | tojson }}</div>
 {% endblock %}
 {% block dialogs %}{% if editable %}{% include "_experience_dialog.html" %}{% endif %}{% endblock %}

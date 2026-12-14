@@ -188,3 +188,49 @@ class TailoringContext(Contract):
     layout_density: LayoutDensity = "standard"
     page_budget: dict = Field(default_factory=dict)
     target_persona: str = ""
+
+
+class MinedMaterialFact(Contract):
+    experience_id: int = Field(ge=1)
+    experience_title: str = Field(min_length=1, max_length=200)
+    material_id: int = Field(ge=1)
+    material_filename: str = Field(min_length=1, max_length=300)
+    jd_requirement: str = Field(min_length=1, max_length=400)
+    proposed_fact: str = Field(min_length=1, max_length=1200)
+    evidence_quote: str = Field(min_length=1, max_length=600)
+
+
+class MismatchWarning(Contract):
+    jd_requirement: str = Field(min_length=1, max_length=400)
+    reason: str = Field(min_length=1, max_length=800)
+    mitigation_tip: str = Field(default="", max_length=800)
+
+
+class TargetedInterviewQuestion(Contract):
+    id: str = Field(min_length=1, max_length=40)
+    experience_id: int = Field(ge=1)
+    experience_title: str = Field(min_length=1, max_length=200)
+    jd_requirement: str = Field(min_length=1, max_length=400)
+    question: str = Field(min_length=1, max_length=600)
+    options: list[str] = Field(min_length=2, max_length=5)
+    allow_multiple: bool = True
+    input_placeholder: str = Field(default="补充具体工具、指标或细节（可选）", max_length=300)
+
+
+class JdDiscoveryOutput(Contract):
+    fit_summary: str = Field(min_length=1, max_length=1500)
+    matched_points: list[str] = Field(default_factory=list, max_length=6)
+    mined_facts: list[MinedMaterialFact] = Field(default_factory=list, max_length=6)
+    mismatch_warnings: list[MismatchWarning] = Field(default_factory=list, max_length=6)
+    interview_questions: list[TargetedInterviewQuestion] = Field(default_factory=list, max_length=3)
+
+
+class DiscoveryContext(Contract):
+    company: str
+    position: str
+    jd_text: str
+    selected_experiences: list[dict]
+    valid_facts: dict[str, dict]
+    materials_manifest: list[dict]
+    profile: dict[str, str]
+    writing_rules: str

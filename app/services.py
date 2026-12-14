@@ -578,6 +578,46 @@ class Store:
                     selected.append(self._experience(c, row))
             return workspace, selected
 
+    def scoped_materials_and_audit(self, experience_ids: list[int], workspace_id: int):
+        """Return only raw materials belonging to selected experiences plus scope audit metrics."""
+        unique_ids = list(dict.fromkeys(int(eid) for eid in experience_ids))
+        with self.db.transaction() as c:
+            active_total = c.execute(
+                "SELECT count(*) FROM experiences WHERE archived_at IS NULL"
+            ).fetchone()[0]
+            if not unique_ids:
+                return [], {
+                    "workspace_id": workspace_id,
+                    "selected_experience_count": 0,
+                    "excluded_experience_count": active_total,
+                    "available_material_count": 0,
+                    "total_raw_material_chars": 0,
+                    "credentials_isolated": True,
+                }
+            placeholders = ",".join("?" for _ in unique_ids)
+            selected_active = c.execute(
+                f"SELECT count(*) FROM experiences WHERE archived_at IS NULL AND id IN ({placeholders})",
+                unique_ids,
+            ).fetchone()[0]
+            rows = c.execute(
+                f"""SELECT m.id, m.experience_id, e.title AS experience_title,
+                m.filename, m.file_type, m.content_text, m.char_count
+                FROM raw_materials m
+                JOIN experiences e ON e.id = m.experience_id
+                WHERE m.experience_id IN ({placeholders})
+                ORDER BY m.experience_id, m.id""",
+                unique_ids,
+            ).fetchall()
+            materials = [dict(r) for r in rows]
+            return materials, {
+                "workspace_id": workspace_id,
+                "selected_experience_count": len(unique_ids),
+                "excluded_experience_count": max(0, active_total - selected_active),
+                "available_material_count": len(materials),
+                "total_raw_material_chars": sum(m["char_count"] for m in materials),
+                "credentials_isolated": True,
+            }
+
     def save_workspace_agent_state(
         self, item_id: int, agent_state: dict, *, expected_updated_at=None
     ):
@@ -592,6 +632,12 @@ class Store:
                     **merged.get("section_rewrites", {}),
                     **patch["section_rewrites"],
                 }
+            append_trace = patch.pop("append_trace", None)
+            if append_trace is not None:
+                existing_traces = merged.get("agent_traces")
+                traces = list(existing_traces) if isinstance(existing_traces, list) else []
+                traces.insert(0, append_trace)
+                patch["agent_traces"] = traces[:5]
             merged.update(patch)
             c.execute(
                 "UPDATE job_workspaces SET agent_state_json=? WHERE id=?",

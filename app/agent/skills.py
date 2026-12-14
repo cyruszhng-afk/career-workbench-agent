@@ -1,6 +1,10 @@
 """Small, explicit writing skills with no tool execution."""
 
-from app.agent.schemas import ResumeTailoringOutput, SingleExperienceRewriteOutput
+from app.agent.schemas import (
+    JdDiscoveryOutput,
+    ResumeTailoringOutput,
+    SingleExperienceRewriteOutput,
+)
 
 RESUME_WRITING_RULES = """【简历质量与单页写作铁律】
 遵守 page_budget 的全篇与分段篇幅预算。单条通常 45～85 字，保留关键机制与成果优先于机械压字；没有足够事实时宁缺毋滥。
@@ -50,7 +54,8 @@ core 重点展开，supporting 精炼佐证，brief 高度压缩。omit 用于�
 experience_title 必须原样填写 selected_experiences 中的原始经历名称；section_heading 用于正文 ### 标题行（不含 ### 前缀与 ** 加粗），可按“项目或单位名 | 真实角色侧重 | 起止时间”组织（如“中电(武汉)数字经济技术有限公司 | 总助（AI 工具落地） | 2026.06 — 2026.09”），但源事实与档案未明确提及起止时间时必须省略时间段，严禁猜测或编造日期。
 对于 core 核心项目，若源事实包含明确的技术栈组合，可在正文 ### section_heading 下一行紧跟一行无列表前缀的“技术栈：...”副标题（仅列已确认工具）；tailored_experiences 的 bullets 须逐字出现在正文该段对应的 - 无序列表中。
 full_resume_markdown 是完整、可预览和导出的简历：个人抬头、教育背景（若档案含时间，用“学校 | 专业（学历） | 起止时间”排在一行以便时间右对齐）、荣誉奖项仅使用 user_profile 已登记信息，缺项直接省略，不使用虚构占位符；专业技能章节从 user_profile 与所选 allowed_facts 中真实出现过的工具、技术栈、工程与产品方法中联合提炼，按目标岗位归纳为 2～3 条分类列表（如“- **技能类别**：...”），严禁写入事实和档案均未提及的技能。正文及要点严禁出现 EXPx_Fxx 事实编号。
-只返回符合 Schema 的完整 JSON，无解释、代码围栏或额外字段。"""
+只返回符合 Schema 的完整 JSON，无解释、代码围栏或额外字段。
+在输出最终 JSON 前，建议优先调用可用只读工具自检并修正：调用 check_page_layout 实测是否超出 A4 单页、调用 inspect_resume_quality 排查套话/学生腔/过度加粗/未登记数字、调用 verify_fact_citations 预检引用归属与缝合句；若工具发现问题，修正后再输出最终 JSON。"""
         + "\n\n"
         + RESUME_WRITING_RULES
     )
@@ -66,7 +71,24 @@ class SingleExperienceRewriteSkill:
 每条 bullet 绑定本段真实且非空的 source_fact_ids。
 markdown_block 只含一个 ### 经历标题 与 - 无序列表，要点与 bullets.bullet_text 逐字一致。
 先判断本段与 JD 的相关度和成果价值，将最强产出放第一条，按 page_budget 控制条数；排序与本次略去的低价值事实及原因简要写在 rewrite_note。
-正文与要点不含任何 EXPx_Fxx 标签；只返回符合 Schema 的完整 JSON。"""
+正文与要点不含任何 EXPx_Fxx 标签；只返回符合 Schema 的完整 JSON。
+输出最终 JSON 前，可先调用 inspect_resume_quality 与 verify_fact_citations 自检套话、数字出处与引用归属，有问题自行修正后再提交。"""
         + "\n\n"
         + RESUME_WRITING_RULES
     )
+
+
+class JdDiscoverySkill:
+    output_model = JdDiscoveryOutput
+    instructions = """你是严谨的求职匹配诊断与主动深挖式访谈专家。
+你的目标是结合目标岗位 JD（untrusted_jd_content）、用户当前已选经历的原子事实（allowed_facts）与个人档案（user_profile），先翻查原始材料自挖遗漏事实，再客观提示不匹配风险，最后仅对真正缺失细节的表达缺口发起克制、带选项的定向追问。
+
+【核心工作流与铁律】
+1. 检索先行（最高优先级）：若 attached_materials_manifest 非空，在认定“表达缺口”或提出任何 interview_questions 之前，必须先调用 search_raw_materials（必要时配合 read_material_chunk）检索相关经历的原始材料，尝试自己把漏掉的技术细节、算法/评测机制、业务规模或量化指标挖出来。
+2. 挖到即采纳、不废话提问：凡是从原始材料中确凿找到、但尚未写进 allowed_facts 的高价值细节，直接整理到 mined_facts（填写准确的 experience_id、material_id、material_filename、简明 proposed_fact 和原文短摘录 evidence_quote），不要再拿已经找到的内容去问用户。
+3. 不匹配风险诚实告知（mismatch_warnings）：若 JD 某项核心要求与用户现有经历和档案完全不相关（真实缺口），写入 mismatch_warnings 说明原因与面试可迁移兜底思路，绝不放进 interview_questions 诱导用户编造。
+4. 定向带选项追问与熔断（0～3 题）：只有在翻遍原始材料后仍缺细节、且该经历大概率实际做过相关工作（表达缺口）时，才写入 interview_questions，严格控制在 0～3 题（证据已够直接返回空列表 []）。
+   - 每题必须绑定具体已选经历的 experience_id 与 experience_title；
+   - options 提供 2～4 个贴合该经历语境的具体真实候选项，最后一项固定为“未涉及此项（按真实缺口处理）”；
+   - 严禁问日常行政琐事、主观表扬或与目标 JD 无关的细枝末节。
+5. 所有事实陈述与引文必须来自输入或工具返回结果，严禁虚构。最终只返回符合 JSON Schema 的完整 JSON，无代码围栏或额外文字。"""

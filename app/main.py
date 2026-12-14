@@ -1,30 +1,50 @@
+import json
 import os
+import queue
+import threading
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import (
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.agent.context_pipeline import (
+    convert_discovery_to_llm,
     convert_intake_to_llm,
     convert_tailoring_to_llm,
     tailoring_source,
+    transform_discovery_context,
     transform_intake_context,
     transform_tailoring_context,
 )
 from app.agent.evaluator import evaluate_resume
+from app.agent.harness import run_agent_loop
 from app.agent.llm_client import LLMClient, test_connection, validate_base_url
-from app.agent.schemas import IntakeMode, ResumeTailoringOutput, SupplementaryAnswer
+from app.agent.schemas import (
+    IntakeMode,
+    JdDiscoveryOutput,
+    ResumeTailoringOutput,
+    SupplementaryAnswer,
+)
 from app.agent.skills import (
     ExperienceIntakeSkill,
+    JdDiscoverySkill,
     ResumeTailoringSkill,
     SingleExperienceRewriteSkill,
 )
+from app.agent.tools import MaterialSearchIndex, build_discovery_tools, build_tailoring_tools
 from app.configuration import SettingsInput
 from app.database import Database
 from app.layout import LayoutDensity
@@ -149,12 +169,99 @@ class TailoringInput(EvaluationInput):
     company: str = Field(min_length=1, max_length=200)
     position: str = Field(min_length=1, max_length=200)
     user_instruction: str = Field(default="", max_length=1000)
+    show_photo: bool | None = None
+
+
+class DiscoveryInput(Input):
+    company: str = Field(min_length=1, max_length=200)
+    position: str = Field(min_length=1, max_length=200)
+    jd_text: str = Field(max_length=50000)
+    experience_ids: list[int] = Field(max_length=200)
+
+
+class DiscoveryConfirmationItem(Input):
+    experience_id: int = Field(ge=1)
+    source: Literal["mined_fact", "interview_answer"]
+    label: str = Field(min_length=1, max_length=400)
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class DiscoveryApplyInput(Input):
+    items: list[DiscoveryConfirmationItem] = Field(default_factory=list, max_length=30)
+    skip: bool = False
 
 
 class RewriteInput(Input):
     jd_text: str = Field(default="", max_length=50000)
     user_instruction: str = Field(default="", max_length=1000)
     layout_density: LayoutDensity = "standard"
+
+
+HONEST_OPTOUT_OPTION = "未涉及此项（按真实缺口处理）"
+
+
+def normalize_discovery_output(output: JdDiscoveryOutput) -> JdDiscoveryOutput:
+    questions = []
+    for question in output.interview_questions[:3]:
+        options = [opt for opt in dict.fromkeys(question.options) if opt.strip()]
+        if not any(any(k in opt for k in ("未涉及", "无此项", "暂无")) for opt in options):
+            options = options[:4] + [HONEST_OPTOUT_OPTION]
+        questions.append(question.model_copy(update={"options": options[:5]}))
+    return output.model_copy(update={"interview_questions": questions})
+
+
+def verify_discovery_guardrails(
+    output: JdDiscoveryOutput,
+    allowed_exp_ids: set[int],
+    editable_exp_ids: set[int],
+    manifest_by_mat_id: dict[int, dict],
+) -> list[str]:
+    errors = []
+    for item in output.mined_facts:
+        if item.experience_id not in allowed_exp_ids:
+            errors.append(f"mined_facts 引用了未勾选的经历 {item.experience_id}。")
+        mat = manifest_by_mat_id.get(item.material_id)
+        if not mat:
+            errors.append(f"mined_facts 引用了不存在或未授权的材料 {item.material_id}。")
+        elif mat["experience_id"] != item.experience_id:
+            errors.append(f"mined_facts 材料 {item.material_id} 不属于经历 {item.experience_id}。")
+    for question in output.interview_questions:
+        if question.experience_id not in editable_exp_ids:
+            errors.append(f"追问 {question.id} 指向了不可补充的经历 {question.experience_id}。")
+    return list(dict.fromkeys(errors))[:20]
+
+
+def stream_ndjson(worker):
+    events: queue.Queue = queue.Queue()
+
+    def emit(event: dict):
+        events.put(event)
+
+    def run():
+        try:
+            result = worker(emit)
+            events.put({"type": "result", "data": result})
+        except UserError as exc:
+            events.put({"type": "error", "detail": exc.message, "status": exc.status})
+        except Exception:
+            events.put({"type": "error", "detail": "执行过程出现异常，请稍后重试。", "status": 500})
+        finally:
+            events.put(None)
+
+    threading.Thread(target=run, daemon=True).start()
+
+    def iterator():
+        while True:
+            item = events.get()
+            if item is None:
+                break
+            yield json.dumps(item, ensure_ascii=False, default=str) + "\n"
+
+    return StreamingResponse(
+        iterator(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 def create_app(db_path: str | Path | None = None):
@@ -364,12 +471,33 @@ def create_app(db_path: str | Path | None = None):
             target_persona=target_persona,
         )
 
-    def run_writing_skill(ctx, skill):
-        settings = store.get_settings(mask_key=False)
-        llm = LLMClient(settings["llm_base_url"], settings["llm_api_key"], settings["llm_model"])
-        return llm.generate_guarded(
+    def run_writing_skill(
+        ctx,
+        skill,
+        *,
+        llm=None,
+        tools=None,
+        max_steps=6,
+        kind="tailor",
+        context_audit=None,
+        on_event=None,
+    ):
+        if llm is None:
+            settings = store.get_settings(mask_key=False)
+            llm = LLMClient(
+                settings["llm_base_url"], settings["llm_api_key"], settings["llm_model"]
+            )
+        llm.configure_agent(
+            tools=tools,
+            max_steps=max_steps,
+            kind=kind,
+            context_audit=context_audit,
+            on_event=on_event,
+        )
+        output = llm.generate_guarded(
             convert_tailoring_to_llm(ctx, skill), skill.output_model, ctx.valid_facts
         )
+        return output, getattr(llm, "last_trace", None)
 
     def eval_input(ctx, markdown):
         return {
@@ -381,40 +509,272 @@ def create_app(db_path: str | Path | None = None):
             "layout_density": ctx.layout_density,
         }
 
+    @app.post("/api/agent/workspaces/{item_id}/discover")
+    def discover_workspace(item_id: int, data: DiscoveryInput, stream: bool = False):
+        workspace, selected = store.workspace_agent_context(item_id, data.experience_ids)
+        if not selected:
+            raise UserError("请先在左侧勾选至少一段要参与诊断的公共经历。", 400)
+        selected_ids = [e["id"] for e in selected]
+        deleted_ids = {ref["experience_id"] for ref in workspace["refs"] if ref["source_deleted"]}
+        editable_exp_ids = {eid for eid in selected_ids if eid not in deleted_ids}
+        scoped_materials, scope_audit = store.scoped_materials_and_audit(selected_ids, item_id)
+        mat_index = MaterialSearchIndex(scoped_materials, set(selected_ids))
+        manifest = mat_index.manifest()
+        manifest_by_mat_id = {m["material_id"]: m for m in manifest}
+        settings = store.get_settings(mask_key=False)
+        ctx = transform_discovery_context(
+            company=data.company,
+            position=data.position,
+            jd_text=data.jd_text,
+            selected_experiences=selected,
+            materials_manifest=manifest,
+            user_settings=settings,
+        )
+        llm = LLMClient(settings["llm_base_url"], settings["llm_api_key"], settings["llm_model"])
+
+        def execute(emit=None):
+            def require_retrieval_first(output: JdDiscoveryOutput, calls_by_name: dict):
+                if (
+                    mat_index.has_materials
+                    and output.interview_questions
+                    and calls_by_name.get("search_raw_materials", 0) == 0
+                ):
+                    return (
+                        "当前所选经历已挂载原始材料，请先调用 search_raw_materials 翻查相关材料，"
+                        "确认无法自行挖出细节后再向用户提问。"
+                    )
+                return None
+
+            output, run_trace = run_agent_loop(
+                llm=llm,
+                messages=convert_discovery_to_llm(ctx, JdDiscoverySkill()),
+                output_model=JdDiscoveryOutput,
+                hard_gate_validator=lambda out: verify_discovery_guardrails(
+                    out, set(selected_ids), editable_exp_ids, manifest_by_mat_id
+                ),
+                post_parse_transform=normalize_discovery_output,
+                pre_gate_nudge=require_retrieval_first,
+                tools=build_discovery_tools(mat_index) if mat_index.has_materials else None,
+                max_steps=5,
+                kind="discovery",
+                context_audit=scope_audit,
+                failure_message="深挖诊断未通过结构或作用域校验，请重试。",
+                hard_gate_checks=[
+                    "Pydantic 严格契约",
+                    "原始材料作用域归属校验",
+                    "定向追问上限（≤3 题）与诚实兜底项",
+                ],
+                on_event=emit,
+                material_index=mat_index,
+            )
+            discovery_record = {
+                **output.model_dump(),
+                "status": "pending"
+                if (output.mined_facts or output.interview_questions)
+                else "completed",
+                "jd_text": ctx.jd_text,
+                "position": ctx.position,
+                "experience_ids": selected_ids,
+                "created_at": datetime.now(UTC).isoformat(timespec="microseconds"),
+                "applied_at": None,
+                "applied_summary": [],
+            }
+            state = store.save_workspace_agent_state(
+                item_id,
+                {"discovery_state": discovery_record, "append_trace": run_trace},
+                expected_updated_at=workspace["updated_at"],
+            )
+            return {
+                "discovery": discovery_record,
+                "trace": run_trace,
+                "agent_state": state,
+            }
+
+        if stream:
+            return stream_ndjson(execute)
+        return execute()
+
+    @app.post("/api/agent/workspaces/{item_id}/discovery/apply")
+    def apply_discovery(item_id: int, data: DiscoveryApplyInput):
+        workspace = store.workspace(item_id)
+        if workspace["archived_at"]:
+            raise UserError("岗位已归档，请先恢复后再编辑。", 409)
+        if workspace["status"] != "draft":
+            raise UserError("已投递版本为只读，无法修改。", 409)
+        current_discovery = dict(workspace["agent_state"].get("discovery_state") or {})
+        stamp = datetime.now(UTC).isoformat(timespec="microseconds")
+        if data.skip or not data.items:
+            current_discovery["status"] = "skipped" if data.skip else "completed"
+            current_discovery["applied_at"] = stamp
+            state = store.save_workspace_agent_state(
+                item_id,
+                {"discovery_state": current_discovery},
+                expected_updated_at=workspace["updated_at"],
+            )
+            return {
+                "updated_experiences": [],
+                "workspace_updated_at": workspace["updated_at"],
+                "workspace_refs": workspace["refs"],
+                "agent_state": state,
+            }
+
+        grouped: dict[int, list[DiscoveryConfirmationItem]] = {}
+        for item in data.items:
+            grouped.setdefault(item.experience_id, []).append(item)
+
+        settings = store.get_settings(mask_key=False)
+        llm = LLMClient(settings["llm_base_url"], settings["llm_api_key"], settings["llm_model"])
+        updated_experiences = []
+        applied_summary = []
+        current_ws_updated_at = workspace["updated_at"]
+        current_refs = workspace["refs"]
+        ref_ids = {ref["experience_id"] for ref in current_refs}
+
+        for exp_id, exp_items in grouped.items():
+            exp = store.experience(exp_id)
+            notes = "\n".join(
+                f"- [{'原始材料挖掘' if item.source == 'mined_fact' else '访谈补充'} · {item.label}] {item.text}"
+                for item in exp_items
+            )
+            intake_ctx = transform_intake_context(
+                store=store,
+                title=exp["title"],
+                category=exp["category"],
+                draft_markdown=exp["content_markdown"],
+                narrative_text=notes,
+                intake_mode="incremental",
+                supplementary_answers=[
+                    SupplementaryAnswer(
+                        question="请将用户确认的以下新增事实无损融入现有 STAR 正文，不再追问。",
+                        answer=notes[:3000],
+                    )
+                ],
+                writing_rules=settings["writing_rules"],
+                profile=settings["profile"],
+            )
+            merged = llm.intake(convert_intake_to_llm(intake_ctx, ExperienceIntakeSkill()))
+            saved_exp = store.save_experience(
+                {
+                    "title": exp["title"],
+                    "category": exp["category"],
+                    "content_markdown": merged.structured_star_markdown,
+                    "expected_version": exp["version"],
+                },
+                exp_id,
+            )
+            synced = False
+            if exp_id in ref_ids:
+                ws_after = store.sync_reference(item_id, exp_id, current_ws_updated_at)
+                current_ws_updated_at = ws_after["updated_at"]
+                current_refs = ws_after["refs"]
+                synced = True
+            updated_experiences.append(saved_exp)
+            applied_summary.append(
+                {
+                    "experience_id": exp_id,
+                    "title": saved_exp["title"],
+                    "new_version": saved_exp["version"],
+                    "added_count": len(exp_items),
+                    "synced": synced,
+                }
+            )
+
+        current_discovery["status"] = "completed"
+        current_discovery["applied_at"] = stamp
+        current_discovery["applied_summary"] = applied_summary
+        state = store.save_workspace_agent_state(
+            item_id,
+            {"discovery_state": current_discovery},
+            expected_updated_at=current_ws_updated_at,
+        )
+        return {
+            "updated_experiences": updated_experiences,
+            "workspace_updated_at": current_ws_updated_at,
+            "workspace_refs": current_refs,
+            "agent_state": state,
+        }
+
     @app.post("/api/agent/workspaces/{item_id}/tailor")
-    def tailor_workspace(item_id: int, data: TailoringInput):
+    def tailor_workspace(item_id: int, data: TailoringInput, stream: bool = False):
         workspace, selected = store.workspace_agent_context(item_id, data.experience_ids)
         if not selected:
             raise UserError("请先在左侧勾选至少一段要引用的公共经历。", 400)
         ctx = tailoring_context(workspace, selected, data)
-        output = run_writing_skill(ctx, ResumeTailoringSkill())
-        report = evaluate_resume(
-            ctx.jd_text,
-            output.full_resume_markdown,
-            ctx.valid_facts,
-            ctx.profile,
-            output,
+        selected_ids = [e["id"] for e in selected]
+        _, scope_audit = store.scoped_materials_and_audit(selected_ids, item_id)
+        scope_audit["layout_density"] = ctx.layout_density
+        show_photo = bool(workspace["show_photo"]) if data.show_photo is None else data.show_photo
+        photo_bytes = store.draft_export_photo(item_id, show_photo)
+        tools = build_tailoring_tools(
+            jd_text=ctx.jd_text,
+            valid_facts=ctx.valid_facts,
+            profile=ctx.profile,
             layout_density=ctx.layout_density,
+            photo_bytes=photo_bytes,
+            single_mode=False,
         )
-        trace = {
-            **output.model_dump(),
-            "source_experiences": ctx.selected_experiences,
-            "jd_text": ctx.jd_text,
-            "position": ctx.position,
-        }
-        state = store.save_workspace_agent_state(
-            item_id,
-            {
+        settings = store.get_settings(mask_key=False)
+        llm = LLMClient(settings["llm_base_url"], settings["llm_api_key"], settings["llm_model"])
+
+        def execute(emit=None):
+            output, run_trace = run_writing_skill(
+                ctx,
+                ResumeTailoringSkill(),
+                llm=llm,
+                tools=tools,
+                max_steps=6,
+                kind="tailor",
+                context_audit=scope_audit,
+                on_event=emit,
+            )
+            report = evaluate_resume(
+                ctx.jd_text,
+                output.full_resume_markdown,
+                ctx.valid_facts,
+                ctx.profile,
+                output,
+                layout_density=ctx.layout_density,
+            )
+            trace = {
+                **output.model_dump(),
+                "source_experiences": ctx.selected_experiences,
+                "jd_text": ctx.jd_text,
+                "position": ctx.position,
+            }
+            patch = {
                 "tailoring_trace": trace,
                 "eval_report": report.model_dump(),
                 "eval_input": eval_input(ctx, output.full_resume_markdown),
-            },
-            expected_updated_at=workspace["updated_at"],
-        )
-        return {"tailoring": output, "eval_report": report, "agent_state": state}
+            }
+            if run_trace is not None:
+                patch["append_trace"] = run_trace
+            state = store.save_workspace_agent_state(
+                item_id,
+                patch,
+                expected_updated_at=workspace["updated_at"],
+            )
+            if stream:
+                return {
+                    "tailoring": output.model_dump(),
+                    "eval_report": report.model_dump(),
+                    "trace": run_trace,
+                    "agent_state": state,
+                }
+            return {
+                "tailoring": output,
+                "eval_report": report,
+                "trace": run_trace,
+                "agent_state": state,
+            }
+
+        if stream:
+            return stream_ndjson(execute)
+        return execute()
 
     @app.post("/api/agent/workspaces/{item_id}/refs/{experience_id}/rewrite")
-    def rewrite_experience(item_id: int, experience_id: int, data: RewriteInput):
+    def rewrite_experience(
+        item_id: int, experience_id: int, data: RewriteInput, stream: bool = False
+    ):
         workspace, _ = store.workspace_agent_context(item_id, [])
         ref = next((r for r in workspace["refs"] if r["experience_id"] == experience_id), None)
         if ref is None:
@@ -428,10 +788,30 @@ def create_app(db_path: str | Path | None = None):
         if trace.get("jd_text") == data.jd_text and trace.get("position") == workspace["position"]:
             persona = trace.get("target_persona") or ""
         ctx = tailoring_context(workspace, [ref["experience"]], data, target_persona=persona)
-        output = run_writing_skill(ctx, SingleExperienceRewriteSkill())
-        store.save_workspace_agent_state(
-            item_id,
-            {
+        _, scope_audit = store.scoped_materials_and_audit([experience_id], item_id)
+        scope_audit["layout_density"] = ctx.layout_density
+        tools = build_tailoring_tools(
+            jd_text=ctx.jd_text,
+            valid_facts=ctx.valid_facts,
+            profile=ctx.profile,
+            layout_density=ctx.layout_density,
+            single_mode=True,
+        )
+        settings = store.get_settings(mask_key=False)
+        llm = LLMClient(settings["llm_base_url"], settings["llm_api_key"], settings["llm_model"])
+
+        def execute(emit=None):
+            output, run_trace = run_writing_skill(
+                ctx,
+                SingleExperienceRewriteSkill(),
+                llm=llm,
+                tools=tools,
+                max_steps=4,
+                kind="rewrite",
+                context_audit=scope_audit,
+                on_event=emit,
+            )
+            patch = {
                 "section_rewrites": {
                     str(experience_id): {
                         **output.model_dump(),
@@ -439,10 +819,25 @@ def create_app(db_path: str | Path | None = None):
                         "jd_text": ctx.jd_text,
                     }
                 }
-            },
-            expected_updated_at=workspace["updated_at"],
-        )
-        return output
+            }
+            if run_trace is not None:
+                patch["append_trace"] = run_trace
+            state = store.save_workspace_agent_state(
+                item_id,
+                patch,
+                expected_updated_at=workspace["updated_at"],
+            )
+            if stream:
+                return {
+                    "rewrite": output.model_dump(),
+                    "trace": run_trace,
+                    "agent_state": state,
+                }
+            return output
+
+        if stream:
+            return stream_ndjson(execute)
+        return execute()
 
     @app.post("/api/agent/workspaces/{item_id}/evaluate")
     def evaluate_workspace(item_id: int, data: EvaluationInput):
