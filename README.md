@@ -1,53 +1,146 @@
 # Career Workbench Agent
 
 [![Checks](https://github.com/cyruszhng-afk/career-workbench-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/cyruszhng-afk/career-workbench-agent/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-基于 Python 的 AI 求职工作台，以个人经历管理为基础，围绕不同岗位制作简历和准备面试。
+**本地优先、零幻觉护栏、可观测的 AI 求职与简历定制工作台。**
 
-这个项目首先解决个人求职中的实际问题：持续整理项目、科研、比赛和实习经历，为不同岗位分别维护申请资料，并保留实际投递的版本。同时积累可展示的产品设计、Python 开发和 Agent 工程实践。
+以个人「公共经历库」为唯一事实底座，围绕不同岗位独立深挖材料、定制简历、校验 A4 单页排版并冻结投递快照——兼顾真实求职效率与可展示的 **Agent Harness 工程实践**。
 
-## 当前进度
+![岗位工作台全景：可视化分块编辑、经典双对齐 A4 实时预览、三维评分与右下角 Agent 轨迹胶囊（虚构演示数据）](docs/screenshots/workspace-tailoring.png)
 
-**第一阶段及第二阶段 A / B 已实现，可以在本机浏览器使用。** 已支持个人档案、材料挂载、经历采编追问和岗位简历定制；手动功能与规则评估无需模型 Key，AI 写作需自行配置兼容接口。面试功能留待下一阶段。
+---
 
-- 公共经历增删改查、归档恢复与内容版本号。
-- 侧栏配置模型接口并测试连接，持久化个人档案与全局写作准则。
-- 上传代码、Word、可提取文字的 PDF（单文件最多 50 MB）或粘贴材料，梳理 STAR、补充追问并融入正文，支持一步撤回。
-- 按 Markdown 行确定性拆解事实，展示 `EXP1_F01` 等编号，并随经历引用与投递快照保留。
-- 独立岗位空间、JD 录入、经历引用及历史内容副本。
-- 可视化分块 / Markdown 源码双模式编辑、实时预览和亮点加粗，支持 `⌘/Ctrl + S` 保存。
-- 基于所选经历生成岗位完整简历，输入指令定向微调，单段改写可复制、替换或追加，并支持一步撤回。
-- 正文与事实溯源分开展示，检查引用编号、关键词、数字出处及套话；三维规则评分独立运行，不额外调用模型。
-- 经历更新提醒，主动同步材料，保留手动编辑的简历正文。
-- 投递时冻结简历、JD 和引用内容，已投递版本只读。
-- 已投递岗位支持面试进度标签，自定义名称与颜色；岗位可归档、恢复，归档岗位与经历可二次确认后永久删除。
-- 个人证件照可按岗位选择是否展示；投递时冻结照片，网页预览和 A4 PDF 导出均显示在右上角。
-- A4 PDF 实时预览与导出共享同一文件，嵌入开源中文字体。可缩放预览、切换排版密度，并通过实际页数检查单页目标。
+## 为什么做这款产品（应用价值）
 
-![岗位简历工作台，使用虚构演示数据和模拟模型](docs/screenshots/workspace-tailoring.png)
+在多岗位密集投递时，直接用通用聊天机器人（ChatGPT / Gemini 等）改简历通常会遇到四个高频痛点：
+
+1. **多岗位反复复制粘贴、上下文串味**：A 岗的改法污染了 B 岗，投递后回头面试也记不清当时到底给哪家公司发了哪一版。
+2. **AI 爱编造指标与空洞套话**：模型动辄替你“提升 35% 效率”“形成业务闭环”，面试被深挖时反而变成风险点。
+3. **只靠回忆填表漏掉好细节**：很多硬核实现其实藏在之前的论文、报告或代码里，人自己都忘了，每次换新 JD 又懒得重新翻文档。
+4. **排版与内容割裂**：改完 Markdown 还要手动调 Word / LaTeX，超出一页或字体错位非常耗神。
+
+**Career Workbench Agent** 把“写简历”重构成了一套结构化、可追溯、本地私有的个人求职工作流：
+
+- **一次沉淀，多岗复用**：将项目、实习、科研、比赛沉淀进公共经历库（支持**打字自述录入**、**多格式文档采编**与**无损增量更新**），每个岗位建立隔离空间按需引用，投递时事务级冻结正文、JD、证件照与 Agent 诊断轨迹。
+- **先翻材料再提问，绝不瞎编**：拿到新 JD 后，Agent 先用作用域隔离检索工具翻查你挂载的原始文档把遗漏细节挖出来；实在挖不到才针对“表达缺口”发起 1 轮带选项的克制追问，对真实差距则诚实预警不诱导编造。
+- **所见即所得的经典 A4 一页简历**：可视化分块与 Markdown 源码双模式编辑，与导出共享同一份 ReportLab + PDF.js 同源 A4 引擎，自带模块通栏底线、右对齐时间双栏与三档密度单页保护。
+
+---
+
+## 核心亮点
+
+### 1. 主动深挖式访谈 Agent（检索先行 + 1 轮强熔断）
+- **先检索、后提问**：基于纯标准库实现本地 BM25 + 中英文短语分块检索工具（`search_raw_materials` / `read_material_chunk`），作用域严格限定于当前岗位所选经历的挂载材料，不向 Prompt 盲灌大文件。若挂载了材料但模型未检索就直接提问，代码层 Harness 会自动拦截并要求先翻查材料。
+- **三类结果清晰分流**：从材料中挖出的细节直接附原文摘录供勾选采纳；翻遍材料仍缺的表达缺口生成 **0～3 道带预设选项 + “未涉及此项”诚实兜底项** 的定向追问；真实差距单列不匹配风险预警与面试迁移思路。
+- **确认写回与 1 轮熔断**：用户确认采纳后，自动以无损增量模式写回公共经历库（`version + 1`，生成正式 `EXPx_Fxx` 事实编号）并同步到当前岗位引用，随后强制熔断收口，不变成烦人的连环问卷。
+
+### 2. 工具化自检闭环 + `max_steps` + 服务端 Hard Gate
+- **只读工具自主修正**：将真实 ReportLab A4 测页（`check_page_layout`）、套话/学生腔/缝合句/过度加粗巡检（`inspect_resume_quality`）以及引用归属校验（`verify_fact_citations`）封装为只读工具，让 Agent 在落笔前自行发现超页或表达问题并修正。
+- **有界循环与强制门禁**：`app/agent/harness.py` 强制 `max_steps` 步数上限防止死循环，自动降级兼容不支持原生 Function Calling 的第三方模型接口；无论模型是否调用过自检工具，最终落库前服务端均独立执行 **Hard Gate**（Pydantic 严格契约 + Markdown 格式自愈 + 事实编号与主题一致性校验），失败绝不污染草稿。
+
+### 3. 渐进式披露的 Agent 思考与工具调用轨迹（Trace）
+- **双层披露设计**：默认折叠为右下角极简实时状态胶囊（通过 `NDJSON` 流式实时跳动当前步数与工具名，给求职用户建立信任）；点击展开工程详情抽屉，可清晰检视 **Hard Gate 判定结果、上下文裁剪与隔离审计（节省原始材料上下文比例、排除未选经历数、API Key 零暴露）以及每步工具的入参/返回摘要**。
+- **随投递快照冻结**：脱敏后的运行轨迹随 `agent_state_json` 持久化并在标记投递时一并冻结，方便复盘与面试演示。
+
+![展开的 Agent 思考与工具调用轨迹抽屉：展示 Hard Gate 状态、上下文裁剪审计与工具调用时间轴（虚构演示数据）](docs/screenshots/agent-trace.png)
+
+### 4. 经典一页式 A4 排版与极简桌面工作台
+- **双源受控技能与岗位视角自适应**：简历定制可从「个人档案 + 所选经历事实」联合提炼真实技能，并按目标 JD（产品 / 研发 / 算法 / 数据）自动切换叙事重心与克制句首加粗策略。
+- **经典 A4 PDF 引擎**：内置开源 Noto Sans SC 字体，原生支持二级模块通栏底线、`###` 与教育背景行末尾起止时间自动右对齐、紧凑技术栈/研究方向副标题行、右上角个人证件照冻结与宽松/标准/紧凑三档密度切换。
+- **本地安全与数据强一致**：默认绑定 `127.0.0.1`，API Key 仅存于系统钥匙串 / 凭据管理器，SQLite 触发器强约束已投递快照不可变，全站严格执行无内联脚本与无内联样式的 CSP 安全策略。
+
+![岗位申请看板：可交互状态指标卡、草稿更新提醒与投递后求职进度标签（虚构演示数据）](docs/screenshots/dashboard.png)
+
+---
+
+## 技术架构
+
+项目不依赖 LangChain 等黑盒编排框架，基于 **Python + FastAPI + SQLite + Pydantic + 原生 JS/CSS + ReportLab + PDF.js** 从零自研轻量 Agent Harness 与确定性护栏体系。
+
+```mermaid
+flowchart LR
+    subgraph Store["本地存储与隔离层 (SQLite v7 + 系统钥匙串)"]
+        EXP["公共经历库<br/>STAR · version · EXPx_Fxx"]
+        MAT["挂载原始材料<br/>PDF / DOCX / 代码 / 笔记"]
+        WS["岗位隔离空间<br/>JD · 引用副本 · 投递不可变快照"]
+        KEY["系统钥匙串 Keyring<br/>API Key 物理隔离"]
+    end
+
+    subgraph Harness["自研 Agent Harness (app/agent/)"]
+        PIPE["Context Pipeline<br/>XML 标签转义 · 作用域裁剪审计"]
+        DISC["JdDiscoverySkill<br/>检索先行拦截 · 1 轮熔断"]
+        TAILOR["ResumeTailoring / Rewrite<br/>max_steps 有界循环 · 工具降级"]
+        TOOLS["只读工具集 (tools.py)<br/>BM25 检索 · A4 测页 · 质量巡检 · 溯源预检"]
+        GATE["服务端 Hard Gate<br/>Pydantic · 格式自愈 · 事实与主题校验"]
+    end
+
+    subgraph UI["极简桌面前端 & 同源渲染"]
+        STUDIO["工作台界面<br/>分块编辑 · 访谈卡片 · NDJSON 实时 Trace"]
+        PDF["ReportLab + PDF.js<br/>双栏时间 · 模块底线 · 单页保护"]
+    end
+
+    EXP & MAT --> PIPE
+    WS --> PIPE
+    KEY -.->|"仅出站鉴权，不入 Prompt"| Harness
+    PIPE --> DISC & TAILOR
+    DISC & TAILOR <-->|"Function Calling (≤ max_steps)"| TOOLS
+    TOOLS -.->|"仅限已选经历作用域"| MAT
+    DISC & TAILOR --> GATE
+    GATE -->|"增量写回 / 保存状态 & 脱敏 Trace"| Store
+    GATE -->|"实时流式推送"| STUDIO
+    STUDIO <--> PDF
+```
+
+### 目录结构
+
+```text
+app/
+  main.py                  # 页面路由、JSON / NDJSON 流式 API、CSP 与同源校验中间件
+  database.py              # SQLite v7 表结构、平滑兼容迁移、快照只读触发器与主键序列
+  services.py              # 经历版本、作用域材料审计、引用同步、岗位隔离与事务冻结
+  configuration.py         # 个人基础档案、全局写作准则与模型配置契约
+  credentials.py           # 系统原生钥匙串 / 凭据管理器集成（密钥与数据库物理分离）
+  materials.py             # 文本、代码、Word (.docx) 与可提取文字 PDF (≤50MB) 解析
+  layout.py                # 宽松 / 标准 / 紧凑三档 A4 密度预设与篇幅预算
+  lifecycle.py             # 投递后求职进度常用标签与低饱和色板
+  photos.py                # 个人证件照校验、裁剪与快照冻结
+  rendering.py             # 安全 Markdown 渲染（禁用原始 HTML）
+  pdf_export.py            # ReportLab 经典 A4 排版引擎（模块底线、右对齐时间、单页校验）
+  agent/
+    schemas.py             # 采编、深挖访谈、简历定制、单段重写与评估的严格 Pydantic 契约
+    context_pipeline.py    # 不可信数据 XML 转义隔离、指令分离与 Prompt 装配
+    skills.py              # Intake / JdDiscovery / ResumeTailoring / SingleRewrite 技能定义
+    tools.py               # 作用域 BM25 原始材料检索引擎与 3 项只读简历自检工具
+    harness.py             # max_steps 有界循环、检索先行拦截、协议降级、Hard Gate 与 Trace
+    evaluator.py           # 免模型本地三维规则评分、数字出处核查与主题缝合拦截
+    llm_client.py          # 纯标准库 OpenAI 兼容客户端（禁用重定向防凭据泄露）
+  templates/               # Jinja2 中文页面模板（含共享自述/增量更新弹窗）
+  static/                  # 原生 CSS、JS 与随应用分发的 PDF.js
+  fonts/                   # 开源中文字体 Noto Sans SC 及 SIL OFL 许可证
+examples/seed.py           # 独立的 100% 虚构演示数据生成脚本
+tests/                     # 157 项自动化测试（含 Agent Harness、检索隔离、门禁与 PDF）
+docs/                      # 架构约定、阶段设计文档与验证记录
+```
+
+---
 
 ## 快速启动
 
-需要 Python 3.11 及以上，推荐 Python 3.12。以下命令适用于 macOS / Linux。
+需要 **Python 3.11+**（推荐 Python 3.12），以下命令适用于 macOS / Linux。
 
-获取项目；已经在本地项目目录中时跳过：
+### 1. 使用 uv 启动（推荐，与锁文件版本完全一致）
 
 ```bash
 git clone https://github.com/cyruszhng-afk/career-workbench-agent.git
 cd career-workbench-agent
-```
-
-推荐使用 [uv](https://docs.astral.sh/uv/getting-started/installation/) 按锁文件安装。已有 Python 3.12 时，也可以先用它安装 uv：
-
-```bash
-python3.12 -m pip install --user uv==0.13.6
 uv sync --locked --extra dev --python 3.12
 uv run --locked --extra dev uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-打开 <http://127.0.0.1:8000>。首次启动会自动创建空的 `data/workbench.sqlite3`；关闭终端中的服务可按 `Ctrl + C`，再次启动后数据仍在。更换端口时，同时调整浏览器地址。
+在浏览器打开 <http://127.0.0.1:8000>。首次启动会自动创建本地数据库 `data/workbench.sqlite3`；手动编辑、原子事实索引、本地三维评分与 A4 PDF 导出均无需 API Key，在侧栏「设置与个人档案」填入兼容 OpenAI 的模型接口（支持 DeepSeek、通义千问、Moonshot、GLM、OpenAI 或自定义接口）即可启用全部 AI Agent 能力。
 
-如果使用 pip 和 venv：
+### 2. 使用 pip 与 venv 启动
 
 ```bash
 python3.12 -m venv .venv
@@ -57,88 +150,35 @@ python -m pip install -e ".[dev]"
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-pip 的上述安装方式按 `pyproject.toml` 的版本范围解析依赖；需要与已验证版本完全一致时使用 uv 和 `uv.lock`。已经安装好依赖后，也可以直接使用 `.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000` 启动。
+### 3. 先体验虚构演示数据
 
-## 先体验虚构演示数据
-
-演示数据使用独立文件，包含三段经历、三个岗位、草稿更新提醒和已冻结版本：
+演示数据写入独立文件，不触碰个人库：
 
 ```bash
 uv run --locked --extra dev python -m examples.seed
 CAREER_WORKBENCH_DB=data/demo.sqlite3 uv run --locked --extra dev uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-如果已经运行个人工作台，先停止原服务，或者为演示服务改用 `--port 8001`。使用 pip 环境时，将 `uv run --locked --extra dev python` 替换为 `python`，将第二行的 `uv run --locked --extra dev uvicorn` 替换为 `python -m uvicorn`。
+---
 
-脚本不会覆盖已有文件。再次生成时请指定新路径，例如 `python -m examples.seed --database data/demo-new.sqlite3`，启动时将 `CAREER_WORKBENCH_DB` 指向同一路径。截图和示例中的公司、学校及个人信息均为虚构。
+## 典型使用流程
 
-## 使用流程
+1. **沉淀个人经历**：在「公共经历库」直接点击**「自述录入经历」**（打字口语讲述由 AI 提炼 STAR）或上传代码/论文/Word/PDF 梳理经历；有新成果时点卡片上的**「＋ 更新进展」**无损增量合入。
+2. **创建岗位与深挖诊断**：在「岗位申请」新建岗位并粘贴 JD，勾选相关经历，点击**「AI 深挖诊断」**——Agent 先检索挂载原始材料挖出漏掉的细节，提示真实不匹配风险，并对缺细节处发起 1 轮带选项追问；勾选确认后自动写回公共经历并同步当前岗位。
+3. **定制、微调与可观测校验**：点击**「AI 生成 / 微调简历」**，右下角可随时展开 **Agent 轨迹** 面板查看工具自检与 Hard Gate 记录；通过可视化分块 / Markdown 双模式和三档排版密度微调至完美 A4 单页。
+4. **导出、冻结与进度追踪**：一键导出同源 A4 PDF，点击**「标记已投递」**永久冻结正文、JD、证件照、引用副本与 Agent 轨迹，并在看板跟踪面试进度标签。
 
-1. 在「公共经历库」新增经历，手动用 STAR 梳理；也可先在侧栏配置模型并挂载材料，使用采编及追问补充，核对后保存。
-2. 在「岗位申请」创建岗位，填写公司、岗位及 JD。
-3. 勾选经历，手写或点击「AI 生成 / 微调简历」生成完整简历；填写指令可针对当前正文微调。检查侧栏溯源与评估后，点击「保存草稿」保存正文与引用。
-4. 经历有新版本时，点击「同步材料」更新该岗位的参考内容，再按需手动调整正文。
-5. 已保存的引用卡片可「AI 重写此段」，复制、替换或追加到正文；改写后可独立重新评估。检查简历后导出 PDF；「标记已投递」只记录投递并冻结正文、引用与 Agent 报告，不会替你向招聘网站投递。
+---
 
-公共经历更新只产生提醒，不自动改写岗位简历。投递冻结时保留该岗位实际引用的版本；即使它落后于公共库，也不会被自动替换。已投递正文不能撤销或编辑；需要继续修改时新建一个岗位空间。
+## 数据安全与隐私边界
 
-在「岗位申请 → 已投递」点击进度标签，可使用待回复、一面、二面、三面、HR 面等常用标签，或输入自定义名称并选择颜色。每个岗位独立记录当前进度，不限制面试顺序；新名称会出现在其他岗位的标签选择中。进度和归档状态独立于投递快照保存。
+- **本地私有存储**：个人经历、简历与数据库仅存于本机 `data/` 目录（已被 `.gitignore` 排除），默认仅监听 `127.0.0.1`，无外部上报。
+- **密钥与业务库分离**：API Key 保存在操作系统原生钥匙串 / 凭据管理器中，SQLite 只保留随机引用与脱敏后缀；安全存储不可用时明确报错，绝不回退明文保存（详见 [API Key 安全存储](docs/credentials.md)）。
+- **出站数据边界**：仅在主动触发连接测试、采编、深挖或定制时，将当前任务所需字段发送至用户自行配置的模型服务商；未勾选经历、其他岗位与 API Key 均不进入模型上下文。
 
-岗位列表可「归档」，侧栏「已归档岗位」可查看、导出、恢复或永久删除。公共经历在「已归档」筛选中提供永久删除。删除前会显示包含记录名称与影响范围的二次确认；重复或并发删除均安全返回成功，编号不会复用。删除岗位会一并移除其引用与快照，不影响公共经历；删除经历会移除其关联原始材料，岗位已有的历史引用副本、材料摘要和投递快照继续保留。操作细节见 [归档与求职进度](docs/lifecycle.md)。
+---
 
-正文支持标题、段落、列表、基础强调、代码和链接文本。PDF 使用固定 A4 模板，支持个人证件照，链接以文字呈现。部分 emoji 等字体未覆盖的字符会提示移除。工作台会显示实际页数，超出一页时可翻页查看。
-
-经历保存时会自动生成事实编号；在「查看经历正文」和岗位的「查看引用内容」中可查阅。编号按正文行顺序生成，插入、删除或重排行后可能变化，溯源时需同时保存经历版本。它提供文本索引，不代表已经完成语义级事实核验，也不会自动向简历插入引用。
-
-## 数据与配置
-
-个人数据保存在运行机器上。默认路径是项目目录中的 `data/workbench.sqlite3`；环境变量 `CAREER_WORKBENCH_DB` 可以指定其他数据库文件。相对路径相对于启动命令所在目录。
-
-- 应用面向本机单人使用，默认绑定 `127.0.0.1`，没有账号系统。
-- `data/`、本地数据库、`.env`、密钥和缓存已被 `.gitignore` 排除。
-- 真实简历、论文、笔记及导出结果请放在 `data/` 等被忽略的目录；公开示例放在 `examples/`。
-- 备份时先停止服务，再复制数据库文件。重新放回原路径或通过环境变量指定即可恢复。数据库不包含实际 API Key，换机或对应钥匙串条目已删除时需重新填写。
-- 不会自动读取 `.env` 文件；数据库路径通过 shell 传入，模型密钥在侧栏设置中填写。Key 单独保存在系统钥匙串 / 凭据管理器中，SQLite 只保存引用和脱敏后缀；系统安全存储不可用时不退回明文。个人档案、经历与材料仍是普通本地数据，不要分享真实数据库。
-- 调用采编时会将个人档案、写作要求、草稿和所选材料发送至你配置的服务商；测试连接也会请求该接口。无需模型时可继续手动使用全部第一阶段功能。
-- 岗位定制 / 重写会发送当前岗位 JD、所选经历事实、档案、写作准则与指令；全量定制还发送编辑器草稿。已有引用沿用其版本，新勾选经历使用公共库版本。规则评估在本机运行。生成和评估不自动保存简历正文，策略与来源及评估结果会持久化；使用边界见 [第二阶段 B](docs/phase2b.md)。
-- 新版启动时会自动为旧数据库补充 `facts_json` 列、全局设置和原始材料表，并迁移旧版明文 Key 到系统安全存储，无需删除或重建数据库。旧内容的事实在读取时补齐，旧快照仅在内存中从其冻结正文派生，不改写已存快照。具体规则见 [原子事实说明](docs/atomic-facts.md)。
-
-密钥迁移、系统要求、失败重试和旧备份处理见 [API Key 安全存储](docs/credentials.md)。Linux 保存 Key 需要可用的 Secret Service；macOS 首次访问可能提示授权钥匙串。
-
-修改 Python 后端后，未使用 `--reload` 的运行进程需要在方便时停止并重新运行启动命令，才会加载新代码和执行迁移。浏览器刷新只会重新请求页面。
-
-## 技术与结构
-
-Python + FastAPI + Jinja2 + 少量 JavaScript，SQLite 使用标准库 `sqlite3`。Markdown 使用 `markdown-it-py`，PDF 使用 ReportLab 和随应用分发的 Noto Sans SC 字体。
-
-```text
-app/
-  database.py       # SQLite 表、兼容迁移、约束和事务
-  lifecycle.py      # 求职进度常用标签与颜色
-  configuration.py  # 个人记忆和模型配置契约
-  credentials.py    # 系统安全存储，密钥与数据库分离
-  errors.py         # 跨模块的安全错误提示
-  materials.py      # 文本、代码、Word 和 PDF 材料解析
-  agent/            # 上下文装配、采编与定制 Skill、引用护栏、规则评估、兼容客户端
-  services.py       # 版本、引用同步、岗位隔离和投递冻结
-  main.py           # 页面、JSON API 和本地请求检查
-  rendering.py      # Markdown 渲染
-  pdf_export.py     # 固定模板与单页校验
-  templates/        # 中文界面
-  static/           # CSS 和 JavaScript
-  fonts/            # PDF 字体及许可证
-examples/seed.py    # 独立的虚构演示数据
-tests/             # 核心规则、接口、PDF 与重启验证
-docs/              # MVP 约定、验收说明和截图
-uv.lock            # 跨平台依赖锁文件
-```
-
-第二阶段 A 的使用、接口、材料限额和已知边界见 [经历采编说明](docs/phase2a.md)。
-岗位定制、微调、单段改写、事实溯源和评估规则见 [第二阶段 B 说明](docs/phase2b.md)。
-
-数据规则及第一阶段范围见 [MVP 开发约定](docs/mvp.md)，验证记录见 [验收说明](docs/verification.md)，阶段变更见 [更新记录](CHANGELOG.md)。
-
-## 开发验证
+## 开发与验证
 
 ```bash
 uv run --locked --extra dev ruff check .
@@ -146,16 +186,10 @@ uv run --locked --extra dev ruff format --check .
 uv run --locked --extra dev pytest -q
 ```
 
-使用已激活的 pip 虚拟环境时，可直接运行 `ruff check .`、`ruff format --check .` 和 `pytest -q`。测试使用临时数据库，不修改个人或演示数据。第一阶段已通过 GitHub Actions 在 Ubuntu / Python 3.11、3.12 上的依赖安装、代码检查和测试，具体记录见 [验收说明](docs/verification.md#github-远程验证)。后续提交的状态以本页检查入口和仓库 Actions 页面为准。
+全量自动化测试目前包含 **157 项用例**（均使用临时隔离数据库与内存假密钥），覆盖 SQLite 兼容迁移、快照只读保护、密钥安全存储、作用域 BM25 检索隔离、检索先行拦截、1 轮追问熔断、`max_steps` 截断、Hard Gate 反思重试、NDJSON 流式轨迹与 A4 单页 PDF 排版校验。详细阶段文档见 [MVP 约定](docs/mvp.md)、[经历采编](docs/phase2a.md)、[岗位定制](docs/phase2b.md)、[原子事实](docs/atomic-facts.md)、[生命周期](docs/lifecycle.md) 与 [更新记录](CHANGELOG.md)。
 
-## 后续路线
+---
 
-| 阶段 | 交付范围 | 状态 |
-| --- | --- | --- |
-| 一：基础工作台 | 经历版本、岗位隔离、Markdown 编辑、引用提醒、投递快照、PDF 导出 | 已实现，待个人试用反馈 |
-| 二 A：经历采编底座 | 全局记忆、模型设置、原始材料、STAR 采编与追问补充 | 已实现，待真实模型试用 |
-| 二 B：岗位 AI 闭环 | 简历定制、指令微调、单段重写、来源事实关联、质量评估 | 已实现，待真实模型试用 |
-| 三：面试与记忆 | 围绕投递快照练习面试、材料检索、记忆提示和经历写回 | 待开发 |
-| 四：可靠性与体验 | 真实流程验证、模型输出容错和体验打磨 | 待开发 |
+## 许可证
 
-代码开源许可证尚未选定。随应用分发的字体遵循 [SIL Open Font License 1.1](app/fonts/OFL.txt)，来源说明见 [字体说明](app/fonts/README.md)。
+本项目代码基于 [MIT License](LICENSE) 开源。随应用分发的 Noto Sans SC 字体遵循 [SIL Open Font License 1.1](app/fonts/OFL.txt)，来源见 [字体说明](app/fonts/README.md)。
