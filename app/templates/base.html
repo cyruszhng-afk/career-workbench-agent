@@ -14,13 +14,27 @@
   <a class="skip-link" href="#main">跳到主要内容</a>
   <aside class="sidebar">
     <a class="brand" href="/workspaces"><span class="brand-mark">W</span><strong>求职工作台</strong></a>
-    <nav aria-label="主导航">
-      <a href="/workspaces" class="nav-item {{ 'active' if active == 'workspaces' else '' }}" {{ 'aria-current=page' if active == 'workspaces' else '' }}>岗位申请</a>
-      <a href="/workspaces/archived" class="nav-item {{ 'active' if active == 'archived' else '' }}" {{ 'aria-current=page' if active == 'archived' else '' }}>已归档岗位</a>
-      <a href="/experiences" class="nav-item {{ 'active' if active == 'experiences' else '' }}" {{ 'aria-current=page' if active == 'experiences' else '' }}>公共经历库</a>
-      <button type="button" class="nav-item nav-button" id="open-settings">设置与个人档案</button>
+    <nav class="sidebar-nav" aria-label="主导航">
+      <a href="/workspaces" class="nav-item {{ 'active' if active == 'workspaces' else '' }}" {{ 'aria-current=page' if active == 'workspaces' else '' }}>
+        <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4.5" width="12" height="9" rx="1.5"/><path d="M5.5 4.5V3.2A1.2 1.2 0 0 1 6.7 2h2.6a1.2 1.2 0 0 1 1.2 1.2v1.3"/><path d="M2 8.2h12"/></svg>
+        <span>岗位申请</span>
+      </a>
+      <a href="/experiences" class="nav-item {{ 'active' if active == 'experiences' else '' }}" {{ 'aria-current=page' if active == 'experiences' else '' }}>
+        <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2 2 5.4 8 8.6l6-3.2L8 2.2Z"/><path d="m2 8.2 6 3.2 6-3.2"/><path d="m2 11 6 3.2 6-3.2"/></svg>
+        <span>公共经历库</span>
+      </a>
+      <a href="/workspaces/archived" class="nav-item {{ 'active' if active == 'archived' else '' }}" {{ 'aria-current=page' if active == 'archived' else '' }}>
+        <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="3" rx="1"/><path d="M3 5.5v7a1.2 1.2 0 0 0 1.2 1.2h7.6A1.2 1.2 0 0 0 13 12.5v-7"/><path d="M6.5 8.5h3"/></svg>
+        <span>已归档岗位</span>
+      </a>
     </nav>
-    <div class="sidebar-bottom"><span class="dot"></span> 本地数据 <span class="version-label">v0.1</span></div>
+    <div class="sidebar-footer">
+      <button type="button" class="nav-item nav-button" id="open-settings">
+        <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h11"/><circle cx="5.5" cy="4.5" r="1.4" fill="var(--soft)"/><path d="M2.5 8.5h11"/><circle cx="10.5" cy="8.5" r="1.4" fill="var(--soft)"/><path d="M2.5 12.5h11"/><circle cx="6.5" cy="12.5" r="1.4" fill="var(--soft)"/></svg>
+        <span>设置与个人档案</span>
+      </button>
+      <div class="sidebar-bottom"><span class="dot"></span> 本地数据 <span class="version-label">v0.1</span></div>
+    </div>
   </aside>
   <div class="main-shell">
     <header class="topbar"><span>求职工作台 <span class="slash">/</span> {{ page_title }}</span></header>

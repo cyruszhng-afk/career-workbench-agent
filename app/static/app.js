@@ -143,24 +143,32 @@ function showFilter() {
     tab.classList.toggle("selected", tab.dataset.filter === filter);
     tab.setAttribute("aria-pressed", String(tab.dataset.filter === filter));
   });
+  $$('[data-stat-filter]').forEach(card => {
+    card.classList.toggle("selected", card.dataset.statFilter === filter);
+    card.setAttribute("aria-pressed", String(card.dataset.statFilter === filter));
+  });
 }
 showFilter();
 function filterList() {
   const query = $("#list-search")?.value.trim().toLocaleLowerCase() || "";
   let count = 0;
   $$("[data-list-item]").forEach(item => {
-    item.hidden = !(filter === "all" || item.dataset.state === filter) || !item.dataset.search.toLocaleLowerCase().includes(query);
+    const matchesState = filter === "all"
+      || (filter === "stale" ? item.dataset.stale === "true" : item.dataset.state === filter);
+    item.hidden = !matchesState || !item.dataset.search.toLocaleLowerCase().includes(query);
     if (!item.hidden) count++;
   });
   if ($("#no-results")) $("#no-results").hidden = count !== 0;
 }
-$$('[data-filter]').forEach(button => button.addEventListener("click", () => {
-  filter = button.dataset.filter;
+function applyFilter(next) {
+  filter = next;
   showFilter();
   listUrl.searchParams.set("filter", filter);
   history.replaceState(null, "", listUrl);
   filterList();
-}));
+}
+$$('[data-filter]').forEach(button => button.addEventListener("click", () => applyFilter(button.dataset.filter)));
+$$('[data-stat-filter]').forEach(card => card.addEventListener("click", () => applyFilter(card.dataset.statFilter)));
 $("#list-search")?.addEventListener("input", filterList);
 if ($("#list-search")) filterList();
 
@@ -790,6 +798,13 @@ if ($("#workspace-data")) {
       updatePreview();
     });
   });
+  $("#toggle-source-panel-btn")?.addEventListener("click", () => {
+    const studio = $("#studio");
+    const collapsed = studio.classList.toggle("source-collapsed");
+    $("#toggle-source-panel-btn").setAttribute("aria-expanded", String(!collapsed));
+    $("#toggle-source-panel-label").textContent = collapsed ? "展开左侧栏" : "收起左侧栏";
+    window.dispatchEvent(new Event("resize"));
+  });
   window.addEventListener("resize", () => {
     $$(".visual-bullet-input").forEach(syncTextareaRows);
   });
@@ -845,16 +860,38 @@ if ($("#workspace-data")) {
       return;
     }
     if (report) {
-      container.append(node("p", `综合 ${report.overall_score} 分 · ${new Date(report.evaluated_at).toLocaleString("zh-CN")}`, "form-hint"));
+      const hero = node("div", "", "eval-hero");
+      const overallTone = report.overall_score >= 80 ? "good" : report.overall_score < 60 ? "low" : "";
+      hero.append(
+        node("strong", `${report.overall_score}`, `eval-overall-score ${overallTone}`),
+        (() => {
+          const meta = node("div", "", "eval-hero-meta");
+          meta.append(
+            node("span", "综合质量评分"),
+            node("small", new Date(report.evaluated_at).toLocaleString("zh-CN"), "muted"),
+          );
+          return meta;
+        })(),
+      );
+      container.append(hero);
       const freshness = node("p", "", "form-hint");
       freshness.id = "eval-freshness";
       container.append(freshness);
-      const scores = node("div", "", "eval-scores");
+      const scores = node("div", "", "eval-meters");
       [["事实忠实度", report.faithfulness_score], ["JD 匹配度", report.jd_alignment_score],
         ["表达含金量", report.impact_score]].forEach(([label, score]) => {
-        const card = node("div", "", "eval-card");
-        card.append(node("span", label), node("strong", `${score}`, `score-badge ${score >= 80 ? "good" : score < 60 ? "low" : ""}`));
-        scores.append(card);
+        const tone = score >= 80 ? "good" : score < 60 ? "low" : "";
+        const row = node("div", "", "eval-meter-row");
+        const head = node("div", "", "eval-meter-head");
+        head.append(node("span", label), node("strong", `${score}`, `score-badge ${tone}`));
+        const track = node("div", "", `eval-meter-track ${tone}`);
+        track.setAttribute("aria-hidden", "true");
+        const filled = Math.round(Math.max(0, Math.min(100, Number(score) || 0)) / 10);
+        for (let seg = 1; seg <= 10; seg++) {
+          track.append(node("span", "", `meter-seg${seg <= filled ? " filled" : ""}`));
+        }
+        row.append(head, track);
+        scores.append(row);
       });
       container.append(scores);
       const citation = node("p", report.citation_check_passed
@@ -1859,9 +1896,11 @@ if ($("#workspace-data")) {
       heading.append(controls);
       card.append(heading);
       const loose = document.createElement("textarea");
-      loose.rows = Math.max(1, Math.min(4, section.loose.split("\n").length));
-      loose.value = section.loose.replace(/\n+$/, "");
-      loose.placeholder = "模块说明（可选）";
+      const looseValue = section.loose.replace(/\n+$/, "");
+      loose.rows = looseValue ? Math.max(1, Math.min(4, looseValue.split("\n").length)) : 1;
+      loose.value = looseValue;
+      loose.className = `section-loose-input${looseValue ? "" : " is-empty"}`;
+      loose.placeholder = "+ 添加模块说明（可选）";
       loose.dataset.sectionLoose = sectionIndex;
       loose.setAttribute("aria-label", `${section.title} 模块说明`);
       card.append(loose);
@@ -1967,6 +2006,7 @@ if ($("#workspace-data")) {
         visualBlocks.sections[Number(target.dataset.sectionTitle)].title = target.value;
         markVisualSection(Number(target.dataset.sectionTitle));
       } else if (target.dataset.sectionLoose !== undefined) {
+        target.classList.toggle("is-empty", !target.value.trim());
         visualBlocks.sections[Number(target.dataset.sectionLoose)].loose = target.value;
         markVisualSection(Number(target.dataset.sectionLoose));
       } else if (target.dataset.itemTitle !== undefined) {

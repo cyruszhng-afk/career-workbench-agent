@@ -23,11 +23,13 @@
       <div class="experience-top">
         <div class="experience-title">
           <h2>{{ e.title }}</h2>
-          <span class="category">{{ e.category }}</span>
-          <span class="mono muted">v{{ e.version }}</span>
-          {% if e.facts is defined %}<span class="muted small">{{ e.facts | length }} 条事实</span>{% endif %}
-          {% if e.materials is defined and e.materials %}<span class="muted small">· {{ e.materials | length }} 份原始材料</span>{% endif %}
-          {% if e.archived_at %}<span class="badge">已归档</span>{% endif %}
+          <div class="experience-meta-pills">
+            <span class="category">{{ e.category }}</span>
+            <span class="meta-pill mono">v{{ e.version }}</span>
+            {% if e.facts is defined %}<span class="meta-pill">{{ e.facts | length }} 条事实</span>{% endif %}
+            {% if e.materials is defined and e.materials %}<span class="meta-pill">{{ e.materials | length }} 份原始材料</span>{% endif %}
+            {% if e.archived_at %}<span class="badge">已归档</span>{% endif %}
+          </div>
         </div>
         <div class="compact-actions experience-card-actions">
           {% if not e.archived_at %}<button type="button" class="button small" data-update-experience="{{ e.id }}">＋ 更新进展</button>{% endif %}

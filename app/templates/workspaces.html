@@ -10,11 +10,23 @@
   {% else %}<a class="button" href="/workspaces">返回岗位申请</a>{% endif %}
 </section>
 {% if not archived %}
-<section class="stats" aria-label="申请概览">
-  <div><span class="stat-label">全部岗位</span><strong>{{ workspaces | length }}</strong></div>
-  <div><span class="stat-label">草稿中</span><strong>{{ drafts | length }}</strong></div>
-  <div><span class="stat-label">已投递</span><strong>{{ submitted | length }}</strong></div>
-  <div><span class="stat-label">待同步更新</span><strong class="{{ 'amber-text' if stale else '' }}">{{ stale | length }}</strong></div>
+<section class="stats-grid" aria-label="申请概览">
+  <button type="button" class="stat-card selected" data-stat-filter="all" aria-pressed="true">
+    <span class="stat-label"><span class="stat-dot dot-ink" aria-hidden="true"></span>全部岗位</span>
+    <strong>{{ workspaces | length }}</strong>
+  </button>
+  <button type="button" class="stat-card" data-stat-filter="draft" aria-pressed="false">
+    <span class="stat-label"><span class="stat-dot dot-amber" aria-hidden="true"></span>草稿中</span>
+    <strong>{{ drafts | length }}</strong>
+  </button>
+  <button type="button" class="stat-card" data-stat-filter="submitted" aria-pressed="false">
+    <span class="stat-label"><span class="stat-dot dot-green" aria-hidden="true"></span>已投递</span>
+    <strong>{{ submitted | length }}</strong>
+  </button>
+  <button type="button" class="stat-card" data-stat-filter="stale" aria-pressed="false">
+    <span class="stat-label"><span class="stat-dot dot-alert" aria-hidden="true"></span>待同步更新</span>
+    <strong class="{{ 'amber-text' if stale else '' }}">{{ stale | length }}</strong>
+  </button>
 </section>
 {% else %}<p class="muted archive-hint">归档资料仍可查看和导出；恢复后可继续管理。永久删除会同时移除该岗位的草稿、引用和投递快照。</p>{% endif %}
 <section class="list-section">
@@ -23,6 +35,7 @@
       <button class="tab selected" data-filter="all" aria-pressed="true">{{ '已归档' if archived else '全部' }} <span>{{ workspaces | length }}</span></button>
       <button class="tab" data-filter="draft" aria-pressed="false">草稿中</button>
       <button class="tab" data-filter="submitted" aria-pressed="false">已投递</button>
+      {% if not archived %}<button class="tab" data-filter="stale" aria-pressed="false">待同步{% if stale %} <span>{{ stale | length }}</span>{% endif %}</button>{% endif %}
     </div>
     <label class="search"><span class="sr-only">搜索公司或岗位</span><input id="list-search" type="search" placeholder="搜索公司或岗位…"></label>
   </div>
@@ -34,10 +47,10 @@
       </thead>
       <tbody>
         {% for w in workspaces %}
-        <tr data-list-item data-state="{{ w.status }}" data-search="{{ w.company }} {{ w.position }}">
+        <tr data-list-item data-state="{{ w.status }}" data-stale="{{ 'true' if w.stale_count else 'false' }}" data-search="{{ w.company }} {{ w.position }}">
           <td>
             <a class="job-link" href="/workspaces/{{ w.id }}">
-              <span class="company-avatar">{{ w.company[0] }}</span>
+              <span class="company-avatar avatar-tone-{{ w.id % 6 }}">{{ w.company[0] }}</span>
               <span><strong>{{ w.position }}</strong><small>{{ w.company }} · {{ w.reference_count }} 段经历</small></span>
             </a>
           </td>
